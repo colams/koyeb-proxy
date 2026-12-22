@@ -7,7 +7,7 @@
 | 运行环境 | macOS，无管理员权限 |
 | 使用场景 | 在 QQ / 微信 / WorkBuddy 内配置代理，经 Koyeb 中继访问腾讯 / WorkBuddy 服务 |
 
-> **实现状态**：Koyeb 端 [`relay/`](relay/README.md) 已改用 NestJS 实现，Swagger / Knife4j 文档与用法见 [中继使用文档](docs/中继使用文档.md)；本机 `local-proxy` 正改为 macOS Electron 桌面端：[desktop/ PoC](desktop/README.md) 已能选择 App 并经代理启动；Electron main 启动时会自动开启内置 local-proxy（HTTP CONNECT 7890 + SOCKS5 7891）。中继配置页/Keychain 等待补。已加入按 App 的网络流量统计（总/出站/入站）。设计见 [桌面端应用设计文档](docs/桌面端应用设计文档.md)，网络规格见 [本机代理实现文档](docs/本机代理实现文档.md)。
+> **实现状态**：Koyeb 端 [`relay/`](relay/README.md) 已改用 NestJS 实现，Swagger / Knife4j 文档与用法见 [中继使用文档](docs/中继使用文档.md)；本机 `local-proxy` 正改为 macOS Electron 桌面端：[desktop/ PoC](desktop/README.md) 已能选择 App 并经代理启动；Electron main 启动时会自动开启内置 local-proxy（HTTP CONNECT 7890 + SOCKS5 7891）。已有界面「Koyeb 中继设置」（中继地址、RELAY_TOKEN、可选上游代理）用 safeStorage 加密保存并自动生效；已加入按 App 的网络流量统计（总/出站/入站）；连接测试/白名单编辑仍待补。设计见 [桌面端应用设计文档](docs/桌面端应用设计文档.md)，网络规格见 [本机代理实现文档](docs/本机代理实现文档.md)。
 
 ## 1. 方案摘要
 

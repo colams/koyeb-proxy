@@ -190,9 +190,12 @@ describe('local-proxy 核心', () => {
       https_proxy: 'http://u:p@127.0.0.1:3128',
       RELAY_WS_URL: 'wss://relay.test/tunnel',
       RELAY_TOKEN: 'tok',
+      RELAY_COLAMS: 'test-colams',
     });
     expect(read.upstream?.host).toBe('127.0.0.1');
     expect(read.upstream?.port).toBe(3128);
-    expect(read.relay).toEqual({ wsUrl: 'wss://relay.test/tunnel', token: 'tok' });
+    expect(read.relay).toEqual({ wsUrl: 'wss://relay.test/tunnel', token: 'tok', colams: 'test-colams' });
+    const defaults = readLocalProxyEnv({ RELAY_WS_URL: 'wss://relay.test/tunnel', RELAY_TOKEN: 'tok' });
+    expect(defaults.relay?.colams).toBe('colams');
   });
 });

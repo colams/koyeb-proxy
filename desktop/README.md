@@ -20,7 +20,8 @@
 - **Electron main 启动时自动开启内置 local-proxy**：
   - 127.0.0.1:7890 HTTP CONNECT，127.0.0.1:7891 SOCKS5（仅 CONNECT，ATYP=3）；退出应用时关闭；
   - `localhost` / `127.*` / `::1` / `*.local` 直连；其他目标默认走「上游 CONNECT → TLS → Koyeb relay /tunnel → 目标」；
-  - 从环境变量读配置（暂时没有设置页）：上游 `KOYEB_UPSTREAM_PROXY` 或 `HTTPS_PROXY` / `https_proxy` / `HTTP_PROXY` / `http_proxy`；中继 `RELAY_WS_URL` + `RELAY_TOKEN`；
+  - 在界面「Koyeb 中继设置」填写 Koyeb 中继地址（`wss://.../tunnel`）、`RELAY_TOKEN`、可选上游代理 URL，点「保存并应用」后自动重启 local-proxy 并生效；
+  - 也支持环境变量缺省：上游 `KOYEB_UPSTREAM_PROXY` 或 `HTTPS_PROXY` / `https_proxy` / `HTTP_PROXY` / `http_proxy`；中继 `RELAY_WS_URL` + `RELAY_TOKEN`。保存的 wsUrl/token 优先，缺的字段回退到环境变量；升级时还会发送 `X-Relay-Colams`，值为 `RELAY_COLAMS`（默认 `colams`）；
   - 未配置中继时，非本机请求返回 `502 {"error":"RELAY_NOT_CONFIGURED"}`，不会偷偷直连；本机 localhost 目标仍可直连（已测试）。
 - **网络流量统计**：
   - 顶部卡片：总流量、↑ 出站、↓ 入站；下方「App / 进程」表格每行也有出站、入站、总量三列，每秒刷新；
@@ -31,8 +32,11 @@
 
 ### 还没做 / 仍有限制
 
-- **还没有网络设置页 / Keychain**：现在 relay URL、token、上游凭据都从环境变量读，重启后由启动环境决定；下一步做设置页 + Keychain。
-- 当前环境没有设置 `RELAY_WS_URL` / `RELAY_TOKEN`，所以界面会显示黄色提示「本地代理已自动启动，但还没配置 Koyeb 中继」。这不是 local-proxy 没启动。
+- 已有界面「Koyeb 中继设置」：中继地址、`RELAY_TOKEN`、可选上游代理 URL；
+  凭据经 Electron `safeStorage`（macOS 上由 Keychain 支持）加密后以 base64 存入 `config.json` 的 `network` 字段，**界面不回显 token**；
+  留空 token 保持原值；保存成功会重启内置 local-proxy；中继地址只接受 `wss://.../tunnel`。
+- 还没有「测试连接」按钮、白名单编辑、清除已保存凭据的按钮。
+- 如果中继未配置，界面会显示黄色提示「本地代理已自动启动，但还没配置 Koyeb 中继」。这不是 local-proxy 没启动。
 - 没有做 zshrc 编辑器、托盘、登录自启、正式打包。
 - `sandbox-exec` 是已弃用但仍存在的系统工具；`--no-sandbox` 会关掉 Chromium 内层 sandbox（外层 Seatbelt 仍拒绝外部出网）。
 - Apple App Sandbox 的系统 App（如 TextEdit、Calculator）直接执行会被系统 SIGKILL，所以扫描范围**不含** `/System/Applications`；
@@ -93,22 +97,36 @@ local-proxy 的 HTTP CONNECT / SOCKS5 / 直连 / 未配置 relay 的 502 / 带 B
    sandbox-exec -p "$PROFILE" /usr/bin/curl -sS --noproxy '*' -m 2 http://1.1.1.1/   # 应连接失败
    ```
 
+## 通过界面配置 Koyeb 中继
+
+界面里的「Koyeb 中继设置」有三个字段：
+
+- **Koyeb 中继地址**：`wss://<service>.koyeb.app/tunnel`；
+- **RELAY_TOKEN**：只写输入框，不回显；留空表示保留已有 token；
+- **上游代理 URL（可选）**：`http://user:pass@host:port`；留空表示保留已有 / 环境变量值。
+- **X-Relay-Colams** 不在表单里：读 `RELAY_COLAMS` 环境变量，未设置默认 `colams`（relay 侧同默认值）。
+
+点「保存并应用」后：凭据用 Electron `safeStorage` 加密保存到 `config.network`，并自动 stop/start 内置 local-proxy。
+`config.json` 里不会出现明文 token。当前还没有「从环境变量导入」按钮（环境变量本身仍可作为缺省）。
+
 ## 用环境变量配置中继 / 上游
 
 ```bash
 cd desktop
 RELAY_WS_URL='wss://<service>.koyeb.app/tunnel' \
 RELAY_TOKEN='<RELAY_TOKEN>' \
+RELAY_COLAMS='<RELAY_COLAMS>' \
 env -u ELECTRON_RUN_AS_NODE npm start
 ```
 
 上游代理优先读 `KOYEB_UPSTREAM_PROXY`，否则用 `HTTPS_PROXY` / `https_proxy` / `HTTP_PROXY` / `http_proxy`。
+`RELAY_COLAMS` 不设置时默认 `colams`，与 relay 的 `RELAY_COLAMS` 必须一致，否则 WebSocket Upgrade 得到 403。
 这些值只在 Electron main 内存里使用，不发给 renderer。
 
 ## 下一步
 
-1. 网络设置页 + Keychain（relay URL、token、上游代理凭据）；
-2. 连接测试 + 中继白名单管理；
+1. 连接测试 + 中继白名单管理；
+2. 清除已保存凭据的按钮 / 凭据轮换提示；
 3. zshrc helper 模式（`proxy-on`、`proxy-off`、`proxy-status`、`proxy-run`）；
 4. 托盘、登录自启、正式打包签名。
 

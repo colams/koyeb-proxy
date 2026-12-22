@@ -7,7 +7,7 @@ import { findRunningPids, listProcesses, scanInstalledApps } from './apps';
 import { buildLaunchSpec, SANDBOX_EXECUTABLE } from './launch-plan';
 import type { LaunchSpec } from './launch-plan';
 import { LocalProxyService } from './local-proxy/local-proxy';
-import { readLocalProxyEnv } from './local-proxy/settings';
+import { readLocalProxyEnv, readRelayColams } from './local-proxy/settings';
 import type { LocalProxyEnvSettings } from './local-proxy/settings';
 import { parseUpstreamProxy } from './local-proxy/upstream';
 import { loadConfig, saveConfig } from './store';
@@ -86,7 +86,7 @@ function resolveNetworkSettings(): LocalProxyEnvSettings {
   const token = savedToken || env.relay?.token || '';
   return {
     upstream: savedUpstream ?? env.upstream ?? null,
-    relay: wsUrl && token ? { wsUrl, token } : null,
+    relay: wsUrl && token ? { wsUrl, token, colams: readRelayColams(process.env) } : null,
   };
 }
 

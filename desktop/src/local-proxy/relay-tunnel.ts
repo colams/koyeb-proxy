@@ -9,6 +9,7 @@ import type { UpstreamProxy } from './upstream';
 export interface RelayConfig {
   wsUrl: string;
   token: string;
+  colams: string;
 }
 
 export interface PendingMessage {
@@ -75,7 +76,10 @@ export async function openRelayTunnel(options: {
 
     ws = new WebSocket(options.relay.wsUrl, {
       createConnection: () => tlsSocket as tls.TLSSocket,
-      headers: { Authorization: `Bearer ${options.relay.token}` },
+      headers: {
+        Authorization: `Bearer ${options.relay.token}`,
+        'X-Relay-Colams': options.relay.colams,
+      },
       handshakeTimeout: remaining(),
       perMessageDeflate: false,
       maxPayload: 32 * 1024,

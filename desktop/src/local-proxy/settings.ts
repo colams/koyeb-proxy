@@ -16,17 +16,23 @@ function firstNonEmpty(env: NodeJS.ProcessEnv, names: string[]): string | undefi
   return undefined;
 }
 
+/** relay 的全局门禁值：RELAY_COLAMS，未设置时与 relay 默认值一致用 colams。 */
+export function readRelayColams(env: NodeJS.ProcessEnv = process.env): string {
+  return firstNonEmpty(env, ['RELAY_COLAMS']) ?? 'colams';
+}
+
 /**
  * 从环境变量读内嵌 local-proxy 的配置（PoC 阶段，之后会有网络设置页 + Keychain）。
  * 上游代理：KOYEB_UPSTREAM_PROXY（优先），否则当前 shell 的 HTTPS_PROXY / https_proxy / HTTP_PROXY / http_proxy。
- * 中继：RELAY_WS_URL / KOYEB_RELAY_WS_URL + RELAY_TOKEN；两者缺一视为未配置。
+ * 中继：RELAY_WS_URL / KOYEB_RELAY_WS_URL + RELAY_TOKEN；两者缺一视为未配置。RELAY_COLAMS 默认 colams。
  */
 export function readLocalProxyEnv(env: NodeJS.ProcessEnv = process.env): LocalProxyEnvSettings {
   const upstreamRaw = firstNonEmpty(env, ['KOYEB_UPSTREAM_PROXY', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy']);
   const upstream = parseUpstreamProxy(upstreamRaw);
   const wsUrl = firstNonEmpty(env, ['KOYEB_RELAY_WS_URL', 'RELAY_WS_URL']);
   const token = firstNonEmpty(env, ['RELAY_TOKEN']);
-  const relay: RelayConfig | null = wsUrl && token ? { wsUrl, token } : null;
+  const colams = readRelayColams(env);
+  const relay: RelayConfig | null = wsUrl && token ? { wsUrl, token, colams } : null;
   return { upstream, relay };
 }
 
