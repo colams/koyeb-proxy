@@ -169,14 +169,14 @@ Koyeb 的 [Master Services Agreement](https://www.koyeb.com/docs/legal/msa) 在 
   - `GET /tunnel` 且带 `Upgrade: websocket` → 进入 WebSocket 隧道；
   - 文档（默认开启，`RELAY_DOCS_ENABLED=false` 关闭）：`GET /api`（Swagger UI）、`GET /api-json`（OpenAPI JSON）、`GET /doc.html`（Knife4j）；
   - 其他请求：404 / 426。
-   - **全局门禁**：除 `GET /healthz` 外，所有 HTTP 请求与 WebSocket Upgrade 必须带 `X-Relay-Colams` 请求头（值为 `RELAY_COLAMS`，未设置时默认 `colams`）；缺失/错误会在路由和文档之前直接返回 `403 {"error":"colams_required"}`。
+   - **全局门禁**：除 `GET /healthz` 与 Swagger/Knife4j 文档入口及其静态资源外，所有 HTTP 请求与 WebSocket Upgrade 必须带 `X-Relay-Colams` 请求头（值为 `RELAY_COLAMS`，未设置时默认 `colams`）；缺失/错误会直接返回 `403 {"error":"colams_required"}`。
 - 文档用 `@nestjs/swagger` + Knife4j；文档入口、Authorize 步骤与 WebSocket 调用示例见 [中继使用文档](docs/中继使用文档.md)。
 - 环境变量（建议在 Koyeb Secrets 中设置）：
 
 | 变量 | 说明 |
 | --- | --- |
 | `RELAY_TOKEN` | 必填；高强度随机值，本地代理与中继共用，只通过 `Authorization: Bearer` 头发送 |
-| `RELAY_COLAMS` | 可选，默认 `colams`；全局 `X-Relay-Colams: <值>` 门禁。建议用 Koyeb Secret 设成随机值；`/healthz` 豁免 |
+| `RELAY_COLAMS` | 可选，默认 `colams`；全局 `X-Relay-Colams: <值>` 门禁。建议用 Koyeb Secret 设成随机值；`/healthz` 与文档入口豁免 |
 | `RELAY_ALLOWED_HOSTS` | 目标域名后缀白名单，例如 `qq.com,tencent.com,workbuddy.cn,...` |
 | `RELAY_ALLOWED_PORTS` | 目标端口白名单；初版 `443,80`，根据日志补充 |
 | `RELAY_MAX_CONNS` | 可选，最大并发连接数 |
@@ -205,7 +205,7 @@ Koyeb 的 [Master Services Agreement](https://www.koyeb.com/docs/legal/msa) 在 
 ```
 
 - `RELAY_TOKEN` 只能放在 Header，不能放在 URL 或日志里。
-- `X-Relay-Colams` 也放在 Header，不能放 URL 或日志；`GET /healthz` 是唯一豁免。
+- `X-Relay-Colams` 也放在 Header，不能放 URL 或日志；`GET /healthz` 与 Swagger/Knife4j 文档入口是豁免。
 - 未收到 `connected` 前不得发送目标数据；首条消息必须是 `connect`。
 - 连接失败、DNS 失败、白名单拒绝、私网地址拒绝等，都应返回结构化错误并关闭。
 - 处理背压：写入阻塞时暂停读取；设定连接超时（例如 10 秒）和最大帧长。
@@ -248,7 +248,7 @@ workbuddy.cn  workbuddy.ai  codebuddy.cn  codebuddy.ai
 
 - 本地代理只绑定 `127.0.0.1`；拒绝非回环监听配置。
 - Koyeb 中继必须校验 `RELAY_TOKEN`；失败直接拒绝（401），并做恒定时间比较。
-- 除 `GET /healthz` 外，所有请求先校验 `X-Relay-Colams`（缺失/错误 403，恒定时间比较）；默认值 `colams` 只是过滤器，真正防未授权应通过 Koyeb Secret 设置随机 `RELAY_COLAMS`。
+- 除 `GET /healthz` 与 Swagger/Knife4j 文档入口及其静态资源外，所有请求先校验 `X-Relay-Colams`（缺失/错误 403，恒定时间比较）；默认值 `colams` 只是过滤器，真正防未授权应通过 Koyeb Secret 设置随机 `RELAY_COLAMS`。
 - 中继不是开放代理：域名后缀白名单 + 端口白名单，白名单外一律拒绝。
 - 防 SSRF：对目标域名做 DNS 解析，拒绝 127/8、10/8、172.16/12、192.168/16、169.254/16、100.64/10、::1、fc00::/7、fe80::/10 等地址；校验全部解析结果；随后直接连接已校验的 IP，防 DNS rebinding。
 - 不跟随 HTTP 重定向（这里只是 TCP 字节转发，不需要改写 HTTP）。
@@ -314,7 +314,7 @@ workbuddy.cn  workbuddy.ai  codebuddy.cn  codebuddy.ai
 - [ ] `curl -x http://127.0.0.1:7890 https://www.qq.com/` 经 Koyeb 中继返回 200（对照：现有上游直接访问 www.qq.com 是 501）；
 - [ ] `curl -x socks5h://127.0.0.1:7891 https://www.qq.com/` 同样成功；
 - [ ] 不安装本地 CA 时 TLS 校验通过，证书 issuer 是目标站原证书；
-- [ ] 除 `GET /healthz` 外，缺/错 `X-Relay-Colams` 的所有请求返回 403；带对的请求继续原路由；`/healthz` 不带 Header 仍 200；
+- [ ] 除 `GET /healthz` 与 Swagger/Knife4j 文档入口外，缺/错 `X-Relay-Colams` 的请求返回 403；带对的请求继续原路由；`/healthz` 与文档入口不带 Header 仍 200；
 - [ ] 无 Token 或错误 Token 的 WebSocket 升级返回 401（需先带对 `X-Relay-Colams`）；
 - [ ] 不在白名单的域名被拒；`169.254.169.254`、`127.0.0.1` 等私网地址被拒；
 - [ ] 一条 WebSocket 连接持续 30 分钟仍可用（心跳正常）；
