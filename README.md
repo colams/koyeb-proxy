@@ -175,9 +175,9 @@ Koyeb 的 [Master Services Agreement](https://www.koyeb.com/docs/legal/msa) 在 
 
 | 变量 | 说明 |
 | --- | --- |
-| `RELAY_TOKEN` | 必填；高强度随机值，本地代理与中继共用，只通过 `Authorization: Bearer` 头发送 |
-| `RELAY_COLAMS` | 可选，默认 `colams`；全局 `X-Relay-Colams: <值>` 门禁。建议用 Koyeb Secret 设成随机值；`/healthz` 与文档入口豁免 |
-| `RELAY_ALLOWED_HOSTS` | 目标域名后缀白名单，例如 `qq.com,tencent.com,workbuddy.cn,...` |
+| `RELAY_TOKEN` | 可选；本地代理与中继共用，只通过 `Authorization: Bearer` 头发送。不设置则 `/tunnel` 只校验 `X-Relay-Colams`。建议高强度随机值 |
+| `RELAY_COLAMS` | **唯一建议设置的变量**，默认 `colams`；全局 `X-Relay-Colams: <值>` 门禁。建议用 Koyeb Secret 设成随机值；`/healthz` 与文档入口豁免 |
+| `RELAY_ALLOWED_HOSTS` | 可选，目标域名后缀白名单（第 7 节）；不设置时用内置初始清单 |
 | `RELAY_ALLOWED_PORTS` | 目标端口白名单；初版 `443,80`，根据日志补充 |
 | `RELAY_MAX_CONNS` | 可选，最大并发连接数 |
 | `LOG_LEVEL` | 日志级别；日志只记 Host / 端口 / 结果，不记内容 |
@@ -247,7 +247,7 @@ workbuddy.cn  workbuddy.ai  codebuddy.cn  codebuddy.ai
 ## 8. 安全设计
 
 - 本地代理只绑定 `127.0.0.1`；拒绝非回环监听配置。
-- Koyeb 中继必须校验 `RELAY_TOKEN`；失败直接拒绝（401），并做恒定时间比较。
+- 设置 `RELAY_TOKEN` 时，Koyeb 中继校验 `Authorization: Bearer`；失败直接拒绝（401），并做恒定时间比较。不设置时只校验 `X-Relay-Colams`。
 - 除 `GET /healthz` 与 Swagger/Knife4j 文档入口及其静态资源外，所有请求先校验 `X-Relay-Colams`（缺失/错误 403，恒定时间比较）；默认值 `colams` 只是过滤器，真正防未授权应通过 Koyeb Secret 设置随机 `RELAY_COLAMS`。
 - 中继不是开放代理：域名后缀白名单 + 端口白名单，白名单外一律拒绝。
 - 防 SSRF：对目标域名做 DNS 解析，拒绝 127/8、10/8、172.16/12、192.168/16、169.254/16、100.64/10、::1、fc00::/7、fe80::/10 等地址；校验全部解析结果；随后直接连接已校验的 IP，防 DNS rebinding。
@@ -270,7 +270,7 @@ workbuddy.cn  workbuddy.ai  codebuddy.cn  codebuddy.ai
 
 1. 在 Koyeb 创建账号/登录；确认当前是已有 Starter 老组织还是需付费，并选择区域。
 2. 创建服务：Web Service，关联 GitHub 仓库或使用 Koyeb CLI；把 NestJS 中继代码部署成常驻 Node 22 进程。
-3. 在 Koyeb Secrets / 环境变量设置 `RELAY_TOKEN`、`RELAY_ALLOWED_HOSTS`、`RELAY_ALLOWED_PORTS`；可选 `RELAY_COLAMS`（建议用 Secret 放随机值，不设置则用默认值 `colams`）。
+3. 在 Koyeb 环境变量只设置 `RELAY_COLAMS=<随机值>`（请求头 `X-Relay-Colams` 带同样的值）；`RELAY_TOKEN`、`RELAY_ALLOWED_HOSTS` 等都有默认值，可不设（详见表与 `relay/README.md`）。
 4. 设置 Health Check：HTTP GET `/healthz`；确认服务 URL 为 `<service>.koyeb.app`（以控制台为准）。
 5. 部署后验证：通过现有 `HTTPS_PROXY` 访问 `https://<service>.koyeb.app/healthz`，应返回 200。
 6. 配置 Koyeb 实例数为 1（免费实例不支持自定义扩缩容）。

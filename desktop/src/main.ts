@@ -292,10 +292,8 @@ function registerIpc(): void {
         return { ok: false, message: 'Koyeb 中继地址不是合法 URL' };
       }
     }
-    if (tokenInput) {
-      if (/\s/.test(tokenInput) || tokenInput.length < 16) {
-        return { ok: false, message: 'RELAY_TOKEN 至少 16 字符且不能含空白' };
-      }
+    if (tokenInput && /\s/.test(tokenInput)) {
+      return { ok: false, message: 'RELAY_TOKEN 不能含空白字符' };
     }
     if (upstreamInput && !parseUpstreamProxy(upstreamInput)) {
       return { ok: false, message: '上游代理 URL 必须是 http://[user:pass@]host:port 形式' };
