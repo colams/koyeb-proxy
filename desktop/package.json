@@ -1,0 +1,26 @@
+{
+  "name": "koyeb-proxy-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Koyeb 代理桌面端 PoC（macOS / Electron）",
+  "type": "commonjs",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/copy-renderer.mjs",
+    "start": "npm run build && electron .",
+    "start:built": "electron .",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/ws": "^8.18.2",
+    "electron": "45.8.2",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.5",
+    "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  }
+}

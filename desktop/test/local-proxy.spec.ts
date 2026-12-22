@@ -1,0 +1,198 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import * as http from 'node:http';
+import * as net from 'node:net';
+import { once } from 'node:events';
+
+import { LocalProxyService, isDirectHost, parseAuthority } from '../src/local-proxy/local-proxy';
+import { connectViaUpstream, parseUpstreamProxy } from '../src/local-proxy/upstream';
+import { readLocalProxyEnv } from '../src/local-proxy/settings';
+import { TrafficStats } from '../src/traffic-stats';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+
+const cleanups: Array<() => Promise<unknown> | unknown> = [];
+afterEach(async () => { for (const fn of cleanups.splice(0).reverse()) await fn(); });
+
+async function listen(server: net.Server | http.Server): Promise<number> {
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  return (server.address() as net.AddressInfo).port;
+}
+
+async function startEcho(): Promise<number> {
+  const server = net.createServer((socket) => socket.on('data', (chunk: Buffer) => socket.write(chunk)));
+  const port = await listen(server);
+  cleanups.push(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
+  return port;
+}
+
+function inbox(socket: net.Socket) {
+  let buffer = Buffer.alloc(0);
+  let failure: Error | null = null;
+  const waiters: Array<() => void> = [];
+  const wake = (): void => { for (const waiter of waiters.splice(0)) waiter(); };
+  socket.on('data', (chunk: Buffer) => { buffer = Buffer.concat([buffer, chunk]); wake(); });
+  socket.on('error', (err: Error) => { failure = err; wake(); });
+  socket.on('close', () => { failure = new Error('socket closed'); wake(); });
+  return {
+    async waitFor(predicate: (data: Buffer) => boolean, timeoutMs = 2000): Promise<Buffer> {
+      const deadline = Date.now() + timeoutMs;
+      while (!predicate(buffer)) {
+        if (failure) throw failure;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error('等待数据超时');
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => resolve(), remaining);
+          waiters.push(() => { clearTimeout(timer); resolve(); });
+        });
+      }
+      const out = buffer;
+      buffer = Buffer.alloc(0);
+      return out;
+    },
+  };
+}
+
+afterEach(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+
+describe('local-proxy 核心', () => {
+  it('HTTP CONNECT 到 localhost 目标：先回 200，再原样转发双向字节', async () => {
+    const echoPort = await startEcho();
+    const service = new LocalProxyService({ httpPort: 0, socks5Port: 0, upstream: null, relay: null });
+    cleanups.push(() => service.stop());
+    await service.start();
+    expect(service.listening).toBe(true);
+    const client = net.connect({ host: '127.0.0.1', port: service.httpPort });
+    cleanups.push(() => { client.destroy(); });
+    await once(client, 'connect');
+    const data = inbox(client);
+    client.write(`CONNECT 127.0.0.1:${echoPort} HTTP/1.1\r\nHost: 127.0.0.1:${echoPort}\r\n\r\n`);
+    const header = await data.waitFor((b) => b.includes('\r\n\r\n'));
+    expect(header.toString('latin1')).toContain('HTTP/1.1 200 Connection Established');
+    client.write('hello local proxy');
+    const echo = await data.waitFor((b) => b.includes('hello local proxy'));
+    expect(echo.toString()).toContain('hello local proxy');
+  });
+
+  it('没有配置 relay 时，非 localhost 目标的 CONNECT 返回 502 RELAY_NOT_CONFIGURED', async () => {
+    const service = new LocalProxyService({ httpPort: 0, socks5Port: 0, upstream: null, relay: null });
+    cleanups.push(() => service.stop());
+    await service.start();
+    const client = net.connect({ host: '127.0.0.1', port: service.httpPort });
+    cleanups.push(() => { client.destroy(); });
+    await once(client, 'connect');
+    client.write('CONNECT www.qq.com:443 HTTP/1.1\r\nHost: www.qq.com:443\r\n\r\n');
+    const chunks: Buffer[] = [];
+    client.on('data', (chunk: Buffer) => chunks.push(chunk));
+    await new Promise<void>((resolve) => client.once('close', () => resolve()));
+    const text = Buffer.concat(chunks).toString();
+    expect(text).toContain('502 Bad Gateway');
+    expect(text).toContain('RELAY_NOT_CONFIGURED');
+  });
+
+  it('SOCKS5：握手、CONNECT 127.0.0.1 目标并转发字节', async () => {
+    const echoPort = await startEcho();
+    const service = new LocalProxyService({ httpPort: 0, socks5Port: 0, upstream: null, relay: null });
+    cleanups.push(() => service.stop());
+    await service.start();
+    const client = net.connect({ host: '127.0.0.1', port: service.socks5Port });
+    cleanups.push(() => { client.destroy(); });
+    await once(client, 'connect');
+    const data = inbox(client);
+    client.write(Buffer.from([5, 1, 0]));
+    const hello = await data.waitFor((b) => b.length >= 2);
+    expect([...hello.subarray(0, 2)]).toEqual([5, 0]);
+    const host = Buffer.from('127.0.0.1');
+    const port = Buffer.alloc(2); port.writeUInt16BE(echoPort);
+    client.write(Buffer.concat([Buffer.from([5, 1, 0, 3, host.length]), host, port]));
+    const reply = await data.waitFor((b) => b.length >= 10);
+    expect(reply[0]).toBe(5);
+    expect(reply[1]).toBe(0);
+    client.write(Buffer.from('socks5 works'));
+    const echoed = await data.waitFor((b) => b.includes('socks5 works'));
+    expect(echoed.toString()).toContain('socks5 works');
+  });
+
+  it('parseAuthority / isDirectHost：端口、IPv6 与 localhost 直连判定', () => {
+    expect(parseAuthority('www.qq.com:443')).toEqual({ host: 'www.qq.com', port: 443 });
+    expect(parseAuthority('WWW.QQ.COM.')).toEqual({ host: 'www.qq.com', port: 443 });
+    expect(parseAuthority('[::1]:8443')).toEqual({ host: '::1', port: 8443 });
+    expect(parseAuthority('bad host:443')).toBeNull();
+    expect(parseAuthority('host:0')).toBeNull();
+    expect(isDirectHost('localhost')).toBe(true);
+    expect(isDirectHost('127.12.0.1')).toBe(true);
+    expect(isDirectHost('foo.local')).toBe(true);
+    expect(isDirectHost('www.qq.com')).toBe(false);
+  });
+
+  it('parseUpstreamProxy / connectViaUpstream：带 Basic 认证的 CONNECT 可连通', async () => {
+    const echoPort = await startEcho();
+    const authHeaders: string[] = [];
+    const fakeProxy = http.createServer();
+    fakeProxy.on('connect', (req, client, head) => {
+      authHeaders.push(String(req.headers['proxy-authorization'] ?? ''));
+      const target = req.url ?? '';
+      const i = target.lastIndexOf(':');
+      const host = target.slice(0, i);
+      const port = Number(target.slice(i + 1));
+      const upstream = net.connect({ host, port });
+      upstream.once('connect', () => {
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head.length) upstream.write(head);
+        client.pipe(upstream); upstream.pipe(client);
+      });
+      upstream.once('error', () => client.destroy());
+    });
+    const proxyPort = await listen(fakeProxy);
+    cleanups.push(async () => { await new Promise<void>((resolve) => fakeProxy.close(() => resolve())); });
+    const parsed = parseUpstreamProxy(`http://user:p%40ss@127.0.0.1:${proxyPort}`);
+    expect(parsed).toMatchObject({ host: '127.0.0.1', port: proxyPort });
+    expect(parsed?.authorization).toBe('Basic ' + Buffer.from('user:p@ss').toString('base64'));
+    const socket = await connectViaUpstream(parsed!, '127.0.0.1', echoPort, 1000);
+    cleanups.push(() => { socket.destroy(); });
+    socket.write('via upstream');
+    const echoed = await once(socket, 'data');
+    expect((echoed[0] as Buffer).toString()).toContain('via upstream');
+    expect(authHeaders[0]).toBe(parsed!.authorization);
+  });
+
+  it('流量：经代理转发的字节按 App identity 记入 outbound/inbound', async () => {
+    const echoPort = await startEcho();
+    const dir = mkdtempSync(path.join(tmpdir(), 'lp-traffic-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const stats = new TrafficStats(path.join(dir, 'traffic.json'));
+    const identity = { id: 'app:/Applications/Example.app', name: 'Example', pid: 123 };
+    const service = new LocalProxyService({
+      httpPort: 0, socks5Port: 0, upstream: null, relay: null,
+      identifyClient: async () => identity,
+      trafficObserver: (id, direction, bytes) => stats.record(id, direction, bytes),
+    });
+    cleanups.push(() => service.stop());
+    await service.start();
+    const client = net.connect({ host: '127.0.0.1', port: service.httpPort });
+    cleanups.push(() => { client.destroy(); });
+    await once(client, 'connect');
+    const data = inbox(client);
+    client.write(`CONNECT 127.0.0.1:${echoPort} HTTP/1.1\r\nHost: 127.0.0.1:${echoPort}\r\n\r\n`);
+    await data.waitFor((b) => b.includes('\r\n\r\n'));
+    client.write(Buffer.alloc(4096, 'x'));
+    await data.waitFor((b) => b.length >= 4096);
+    const snap = stats.snapshot();
+    expect(snap.totals).toMatchObject({ outbound: 4096, inbound: 4096, total: 8192 });
+    expect(snap.apps[0]).toMatchObject({ name: 'Example', outbound: 4096, inbound: 4096, total: 8192 });
+  });
+
+  it('readLocalProxyEnv：读 https_proxy 小写变量与 RELAY_* 配置', () => {
+    const read = readLocalProxyEnv({
+      https_proxy: 'http://u:p@127.0.0.1:3128',
+      RELAY_WS_URL: 'wss://relay.test/tunnel',
+      RELAY_TOKEN: 'tok',
+    });
+    expect(read.upstream?.host).toBe('127.0.0.1');
+    expect(read.upstream?.port).toBe(3128);
+    expect(read.relay).toEqual({ wsUrl: 'wss://relay.test/tunnel', token: 'tok' });
+  });
+});

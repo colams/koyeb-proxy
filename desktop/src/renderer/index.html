@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Koyeb 代理桌面端</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">KOYEB PROXY · DESKTOP PoC</p>
+          <h1>走代理的 App</h1>
+          <p class="lead">选好 App，点「经代理启动」——不用开终端，也不需要管理员权限。</p>
+        </div>
+        <button id="refreshButton" class="btn ghost" type="button">刷新列表</button>
+      </header>
+
+      <section class="status-row" aria-label="运行状态">
+        <span id="sandboxChip" class="chip">沙箱：检测中…</span>
+        <span id="proxyChip" class="chip">本地代理：检测中…</span>
+        <span id="endpoint" class="endpoint">本机入口 127.0.0.1:7890 / 7891</span>
+      </section>
+
+      <div id="warningBox" class="notice warn" hidden></div>
+
+      <section class="panel network-panel">
+        <div class="panel-head">
+          <div>
+            <h2>Koyeb 中继设置</h2>
+            <p>填写 Koyeb WebSocket 中继地址和 RELAY_TOKEN；保存后自动重启内置 local-proxy 并生效。凭据用 macOS safeStorage 加密保存在本机，界面不回显。</p>
+          </div>
+        </div>
+        <div class="form-grid">
+          <label class="field field-wide">
+            <span>Koyeb 中继地址</span>
+            <input id="relayWsUrlInput" type="url" spellcheck="false" autocomplete="off" placeholder="wss://<service>.koyeb.app/tunnel" />
+          </label>
+          <label class="field">
+            <span>RELAY_TOKEN</span>
+            <input id="relayTokenInput" type="password" autocomplete="off" placeholder="填写 relay 的 RELAY_TOKEN" />
+          </label>
+          <label class="field">
+            <span>上游代理 URL（可选）</span>
+            <input id="upstreamProxyUrlInput" type="password" autocomplete="off" placeholder="http://user:pass@host:port" />
+          </label>
+        </div>
+        <div class="form-actions">
+          <button id="saveNetworkButton" class="btn primary" type="button">保存并应用</button>
+          <span id="networkHint" class="note">正在读取网络设置…</span>
+        </div>
+        <p class="note">token 留空则保持现有；上游代理留空则继续用环境变量。目标域名白名单在 Koyeb 的 RELAY_ALLOWED_HOSTS 环境变量中设置。</p>
+      </section>
+
+      <section class="panel traffic-panel">
+        <div class="panel-head">
+          <div>
+            <h2>网络流量</h2>
+            <p>只统计经本地代理转发的 TCP 载荷字节：出站 = 本机发往目标，入站 = 目标返回本机。</p>
+          </div>
+          <button id="resetTrafficButton" class="btn ghost small" type="button">清零</button>
+        </div>
+        <div class="traffic-summary">
+          <div class="stat">
+            <span class="stat-label">总流量</span>
+            <strong id="trafficTotal">0 B</strong>
+          </div>
+          <div class="stat out">
+            <span class="stat-label">↑ 出站</span>
+            <strong id="trafficOutbound">0 B</strong>
+          </div>
+          <div class="stat in">
+            <span class="stat-label">↓ 入站</span>
+            <strong id="trafficInbound">0 B</strong>
+          </div>
+        </div>
+        <p id="trafficSince" class="note traffic-since">正在读取流量统计…</p>
+        <table class="traffic-table">
+          <thead>
+            <tr><th>App / 进程</th><th>出站</th><th>入站</th><th>总量</th></tr>
+          </thead>
+          <tbody id="trafficAppsBody"></tbody>
+        </table>
+        <p id="trafficEmpty" class="empty">还没有流量。等经代理启动的 App 产生流量，这里会实时出现总量和按 App 的统计。</p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>已配置走代理 <span id="configCount" class="count">0</span></h2>
+            <p>启动按钮会按 sandbox 策略启动这个 App，并注入代理设置。</p>
+          </div>
+        </div>
+        <div id="configuredList" class="app-list"></div>
+        <p id="emptyConfigured" class="empty">还没有配置。在下面的列表里选一个 App，加入「走代理的 App」。</p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>添加本地 App</h2>
+            <p>来自 /Applications 与 ~/Applications；搜索名称或 bundleId。</p>
+          </div>
+          <input id="searchInput" class="search" type="search" placeholder="搜索 App…" autocomplete="off" />
+        </div>
+        <p class="note">点「配置走代理」只会加入清单；要真正经代理启动，回到上面的「经代理启动」按钮。</p>
+        <div id="pickerList" class="app-list picker"></div>
+        <p id="emptyPicker" class="empty" hidden>没有可添加的 App。</p>
+      </section>
+
+      <footer class="footer">
+        <span>Electron main 会在启动时自动开启内置 local-proxy（127.0.0.1:7890 / 7891），退出时关闭。</span>
+        <span>设计文档 · docs/桌面端应用设计文档.md</span>
+      </footer>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <script src="app.js"></script>
+  </body>
+</html>

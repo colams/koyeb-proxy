@@ -1,0 +1,419 @@
+import { app, BrowserWindow, ipcMain, safeStorage } from 'electron';
+import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+import { findRunningPids, listProcesses, scanInstalledApps } from './apps';
+import { buildLaunchSpec, SANDBOX_EXECUTABLE } from './launch-plan';
+import type { LaunchSpec } from './launch-plan';
+import { LocalProxyService } from './local-proxy/local-proxy';
+import { readLocalProxyEnv } from './local-proxy/settings';
+import type { LocalProxyEnvSettings } from './local-proxy/settings';
+import { parseUpstreamProxy } from './local-proxy/upstream';
+import { loadConfig, saveConfig } from './store';
+import { TrafficStats } from './traffic-stats';
+import type { TrafficSnapshot } from './traffic-stats';
+import type {
+  AppListView,
+  ConfiguredResult,
+  DesktopStatus,
+  LaunchResult,
+  NetworkSettingsView,
+  SaveNetworkSettingsResult,
+  ScannedApp,
+  SandboxStatus,
+  StoredConfig,
+  StoredNetworkConfig,
+} from './types';
+
+let mainWindow: BrowserWindow | null = null;
+let configPath = '';
+let config: StoredConfig;
+let appCache: ScannedApp[] | null = null;
+let localProxy: LocalProxyService | null = null;
+let localProxyEnvSettings: LocalProxyEnvSettings | null = null;
+let localProxyError: string | null = null;
+let trafficStats: TrafficStats | null = null;
+
+function trafficSnapshot(): TrafficSnapshot {
+  if (trafficStats) return trafficStats.snapshot();
+  const now = new Date().toISOString();
+  return { since: now, updatedAt: now, totals: { outbound: 0, inbound: 0, total: 0 }, apps: [] };
+}
+
+function sandboxStatus(): SandboxStatus {
+  let available = false;
+  try {
+    if (fs.existsSync(SANDBOX_EXECUTABLE)) {
+      fs.accessSync(SANDBOX_EXECUTABLE, fs.constants.X_OK);
+      available = true;
+    }
+  } catch {
+    available = false;
+  }
+  return { available, path: SANDBOX_EXECUTABLE };
+}
+
+function localProxyFlags(): { upstreamConfigured: boolean; relayConfigured: boolean; localProxyError: string | null } {
+  return {
+    upstreamConfigured: Boolean(localProxyEnvSettings?.upstream),
+    relayConfigured: Boolean(localProxyEnvSettings?.relay),
+    localProxyError,
+  };
+}
+
+function decryptSecret(encoded: string | undefined): string {
+  if (!encoded) return '';
+  try {
+    return safeStorage.decryptString(Buffer.from(encoded, 'base64'));
+  } catch {
+    return '';
+  }
+}
+
+function encryptSecret(plain: string): string {
+  return safeStorage.encryptString(plain).toString('base64');
+}
+
+/** 保存的配置优先；缺的字段回退到环境变量。这样只改 wsUrl 也能沿用环境变量里的 token。 */
+function resolveNetworkSettings(): LocalProxyEnvSettings {
+  const env = readLocalProxyEnv(process.env);
+  const stored = config.network;
+  const savedToken = decryptSecret(stored.relayTokenEncrypted).trim();
+  const savedUpstreamUrl = decryptSecret(stored.upstreamProxyUrlEncrypted).trim();
+  const savedUpstream = parseUpstreamProxy(savedUpstreamUrl);
+  const wsUrl = (stored.relayWsUrl || '').trim() || env.relay?.wsUrl || '';
+  const token = savedToken || env.relay?.token || '';
+  return {
+    upstream: savedUpstream ?? env.upstream ?? null,
+    relay: wsUrl && token ? { wsUrl, token } : null,
+  };
+}
+
+function networkSettingsView(): NetworkSettingsView {
+  const settings = localProxyEnvSettings ?? { upstream: null, relay: null };
+  const upstream = settings.upstream;
+  return {
+    relayWsUrl: settings.relay?.wsUrl ?? '',
+    hasRelayToken: Boolean(settings.relay),
+    relayConfigured: Boolean(settings.relay),
+    upstreamConfigured: Boolean(upstream),
+    upstreamProxyHint: upstream
+      ? upstream.host.includes(':') ? `[${upstream.host}]:${upstream.port}` : `${upstream.host}:${upstream.port}`
+      : null,
+  };
+}
+
+function createLocalProxyService(): LocalProxyService {
+  const settings = localProxyEnvSettings ?? { upstream: null, relay: null };
+  return new LocalProxyService({
+    httpPort: config.proxy.httpPort,
+    socks5Port: config.proxy.socks5Port,
+    upstream: settings.upstream,
+    relay: settings.relay,
+    trafficObserver: (identity, direction, bytes) => trafficStats?.record(identity, direction, bytes),
+  });
+}
+
+async function restartLocalProxy(): Promise<void> {
+  const previous = localProxy;
+  localProxy = null;
+  if (previous) {
+    try { await previous.stop(); } catch { /* 旧实例清理失败不影响重建 */ }
+  }
+  localProxyEnvSettings = resolveNetworkSettings();
+  localProxy = createLocalProxyService();
+  try {
+    await localProxy.start();
+    localProxyError = null;
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException;
+    localProxyError = err.code === 'EADDRINUSE' ? '本地代理端口已被占用' : err.message;
+  }
+}
+
+async function getAppEntries(refresh = false): Promise<ScannedApp[]> {
+  if (refresh || !appCache) {
+    appCache = await scanInstalledApps();
+  }
+  return appCache;
+}
+
+async function buildAppListView(): Promise<AppListView> {
+  const entries = await getAppEntries();
+  const processes = await listProcesses();
+  const apps = entries.map((entry) => ({
+    ...entry,
+    runningPids: findRunningPids(entry.executablePath, processes),
+  }));
+  const known = new Set(entries.map((entry) => entry.id));
+  return {
+    apps,
+    configuredApps: config.configuredApps.filter((id) => known.has(id)),
+    proxy: config.proxy,
+    sandbox: sandboxStatus(),
+    localProxyListening: localProxy?.listening === true,
+    ...localProxyFlags(),
+  };
+}
+
+async function desktopStatus(): Promise<DesktopStatus> {
+  return {
+    sandbox: sandboxStatus(),
+    localProxyListening: localProxy?.listening === true,
+    proxy: config.proxy,
+    ...localProxyFlags(),
+  };
+}
+
+function spawnSandboxed(spec: LaunchSpec): Promise<number> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const child = spawn(spec.command, spec.args, {
+      env: spec.env,
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.once('error', (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    });
+    child.once('spawn', () => {
+      if (settled) return;
+      settled = true;
+      const pid = child.pid;
+      child.unref();
+      if (typeof pid === 'number') resolve(pid);
+      else reject(new Error('sandbox-exec 启动后没有返回 PID'));
+    });
+  });
+}
+
+async function waitForPidsExit(pids: number[], timeoutMs = 5000): Promise<number[]> {
+  let alive = pids;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const processes = await listProcesses();
+    const aliveSet = new Set(processes.map((item) => item.pid));
+    alive = pids.filter((pid) => aliveSet.has(pid));
+    if (alive.length === 0) return [];
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return alive;
+}
+
+async function launchThroughProxy(id: string, restartIfRunning: boolean): Promise<LaunchResult> {
+  const entries = await getAppEntries();
+  const appInfo = entries.find((entry) => entry.id === id);
+  if (!appInfo) {
+    return { ok: false, code: 'APP_NOT_FOUND', message: '找不到这个 App，请刷新列表后重试。' };
+  }
+  if (!config.configuredApps.includes(id)) {
+    return { ok: false, code: 'NOT_CONFIGURED', message: '这个 App 还没有被配置走代理。' };
+  }
+  if (!sandboxStatus().available) {
+    return { ok: false, code: 'SANDBOX_UNAVAILABLE', message: '当前系统找不到可用的 /usr/bin/sandbox-exec。' };
+  }
+
+  // 每次都重新看进程，避免用户刚在 Dock 里打开过的实例绕过代理。
+  const before = await listProcesses();
+  let pids = findRunningPids(appInfo.executablePath, before);
+  if (pids.length > 0 && !restartIfRunning) {
+    return {
+      ok: false,
+      code: 'ALREADY_RUNNING',
+      pids,
+      appName: appInfo.name,
+      message: '该 App 正在运行；当前实例可能没有经过代理。是否要退出并重新启动？',
+    };
+  }
+  if (pids.length > 0) {
+    for (const pid of pids) {
+      try { process.kill(pid, 'SIGTERM'); } catch {}
+    }
+    const stillAlive = await waitForPidsExit(pids);
+    if (stillAlive.length > 0) {
+      return {
+        ok: false,
+        code: 'STOP_TIMEOUT',
+        pids: stillAlive,
+        appName: appInfo.name,
+        message: '旧实例没有在 5 秒内退出，请手动退出 App 后再试。',
+      };
+    }
+  }
+
+  try {
+    const spec = buildLaunchSpec(appInfo, config.proxy);
+    const pid = await spawnSandboxed(spec);
+
+    // spawn 成功不代表 App 真能跑：sandbox 不兼容或 App 自身启动失败时可能立刻退出。
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const afterLaunch = await listProcesses();
+    if (!afterLaunch.some((entry) => entry.pid === pid)) {
+      return {
+        ok: false,
+        code: 'EXITED_EARLY',
+        pid,
+        appName: appInfo.name,
+        message: '该 App 启动后立即退出了，可能与 sandbox 不兼容（系统自带 App 的 App Sandbox / Chromium 内层沙箱等）。请先手动确认它能正常启动。',
+      };
+    }
+    return { ok: true, pid, appName: appInfo.name };
+  } catch (error) {
+    return { ok: false, code: 'SPAWN_FAILED', message: (error as Error).message };
+  }
+}
+
+function registerIpc(): void {
+  ipcMain.handle('desktop:status', async (): Promise<DesktopStatus> => desktopStatus());
+
+  ipcMain.handle('traffic:snapshot', (): TrafficSnapshot => trafficSnapshot());
+  ipcMain.handle('traffic:reset', (): TrafficSnapshot => trafficStats?.reset() ?? trafficSnapshot());
+
+  ipcMain.handle('network:view', (): NetworkSettingsView => networkSettingsView());
+
+  ipcMain.handle('network:save', async (_event, payload: unknown): Promise<SaveNetworkSettingsResult> => {
+    const input = (payload ?? {}) as { relayWsUrl?: unknown; relayToken?: unknown; upstreamProxyUrl?: unknown };
+    if (typeof input.relayWsUrl !== 'string') return { ok: false, message: '参数错误' };
+    const wsInput = input.relayWsUrl.trim();
+    const tokenInput = typeof input.relayToken === 'string' ? input.relayToken.trim() : '';
+    const upstreamInput = typeof input.upstreamProxyUrl === 'string' ? input.upstreamProxyUrl.trim() : '';
+
+    if (wsInput) {
+      try {
+        const url = new URL(wsInput);
+        if (url.protocol !== 'wss:') return { ok: false, message: 'Koyeb 中继地址必须是 wss://...' };
+        if (!url.hostname) return { ok: false, message: 'Koyeb 中继地址缺少主机名' };
+        if (url.pathname !== '/tunnel') return { ok: false, message: '中继路径必须是 /tunnel' };
+        if (url.username || url.password || url.search) return { ok: false, message: '不要把凭据或 token 放进 URL' };
+      } catch {
+        return { ok: false, message: 'Koyeb 中继地址不是合法 URL' };
+      }
+    }
+    if (tokenInput) {
+      if (/\s/.test(tokenInput) || tokenInput.length < 16) {
+        return { ok: false, message: 'RELAY_TOKEN 至少 16 字符且不能含空白' };
+      }
+    }
+    if (upstreamInput && !parseUpstreamProxy(upstreamInput)) {
+      return { ok: false, message: '上游代理 URL 必须是 http://[user:pass@]host:port 形式' };
+    }
+    if ((tokenInput || upstreamInput) && !safeStorage.isEncryptionAvailable()) {
+      return { ok: false, message: '系统密钥存储不可用，无法加密保存凭据' };
+    }
+
+    const network: StoredNetworkConfig = { ...config.network, relayWsUrl: wsInput };
+    if (tokenInput) network.relayTokenEncrypted = encryptSecret(tokenInput);
+    if (upstreamInput) network.upstreamProxyUrlEncrypted = encryptSecret(upstreamInput);
+    const nextConfig: StoredConfig = { ...config, network };
+    try {
+      saveConfig(configPath, nextConfig);
+    } catch (error) {
+      return { ok: false, message: `保存网络设置失败：${(error as Error).message}` };
+    }
+    config = nextConfig;
+    await restartLocalProxy();
+    return {
+      ok: true,
+      settings: networkSettingsView(),
+      ...(localProxyError ? { message: `设置已保存，但本地代理重启失败：${localProxyError}` } : {}),
+    };
+  });
+
+  ipcMain.handle('apps:list', async (_event, payload?: unknown): Promise<AppListView> => {
+    const refresh = Boolean(payload && typeof payload === 'object' && (payload as { refresh?: boolean }).refresh);
+    await getAppEntries(refresh);
+    return buildAppListView();
+  });
+
+  ipcMain.handle('apps:configure', async (_event, payload: unknown): Promise<ConfiguredResult> => {
+    const data = (payload ?? {}) as { id?: unknown; enabled?: unknown };
+    if (typeof data.id !== 'string' || typeof data.enabled !== 'boolean') {
+      return { ok: false, code: 'BAD_REQUEST', message: '参数错误' };
+    }
+    const entries = await getAppEntries();
+    if (!entries.some((entry) => entry.id === data.id)) {
+      return { ok: false, code: 'APP_NOT_FOUND', message: '找不到这个 App' };
+    }
+    const next = new Set(config.configuredApps);
+    if (data.enabled) next.add(data.id);
+    else next.delete(data.id);
+    const nextConfig: StoredConfig = { ...config, configuredApps: [...next] };
+    try {
+      saveConfig(configPath, nextConfig);
+    } catch (error) {
+      return { ok: false, code: 'SAVE_FAILED', message: (error as Error).message };
+    }
+    config = nextConfig;
+    return { ok: true, configured: config.configuredApps };
+  });
+
+  ipcMain.handle('apps:launch', async (_event, payload: unknown): Promise<LaunchResult> => {
+    const id = (payload as { id?: unknown } | undefined)?.id;
+    if (typeof id !== 'string') return { ok: false, code: 'BAD_REQUEST', message: '参数错误' };
+    return launchThroughProxy(id, false);
+  });
+
+  ipcMain.handle('apps:relaunch', async (_event, payload: unknown): Promise<LaunchResult> => {
+    const id = (payload as { id?: unknown } | undefined)?.id;
+    if (typeof id !== 'string') return { ok: false, code: 'BAD_REQUEST', message: '参数错误' };
+    return launchThroughProxy(id, true);
+  });
+}
+
+function createWindow(): void {
+  const win = new BrowserWindow({
+    width: 1120,
+    height: 820,
+    minWidth: 860,
+    minHeight: 600,
+    title: 'Koyeb 代理桌面端',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  mainWindow = win;
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.on('closed', () => { if (mainWindow === win) mainWindow = null; });
+  void win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+
+app.whenReady().then(async () => {
+  configPath = path.join(app.getPath('userData'), 'config.json');
+  config = loadConfig(configPath);
+
+  // 本地代理是桌面软件的一部分：启动时在 main 进程内自动监听 127.0.0.1:7890 / 7891。
+  // 不需要用户另开一个终端，也不需要外部的 local-proxy 进程。
+  trafficStats = new TrafficStats(path.join(app.getPath('userData'), 'traffic-stats.json'));
+  localProxyEnvSettings = resolveNetworkSettings();
+  localProxy = createLocalProxyService();
+  try {
+    await localProxy.start();
+    localProxyError = null;
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException;
+    localProxyError = err.code === 'EADDRINUSE' ? '本地代理端口已被占用' : err.message;
+  }
+
+  registerIpc();
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('before-quit', () => {
+  trafficStats?.flush();
+  if (localProxy) void localProxy.stop();
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

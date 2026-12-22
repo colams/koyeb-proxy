@@ -1,0 +1,99 @@
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+import { findRunningPids } from '../src/apps';
+import { buildLaunchSpec, buildSandboxProfile, DEFAULT_PROXY, isChromiumKind, proxyEnvironment } from '../src/launch-plan';
+import { defaultConfig, loadConfig, normalizeConfig, saveConfig } from '../src/store';
+
+describe('sandbox 启动方案', () => {
+  it('先拒绝所有外部 network-outbound，再只放行 localhost 与 mDNSResponder', () => {
+    const profile = buildSandboxProfile();
+    expect(profile).toContain('(deny network-outbound)');
+    expect(profile).toContain('(allow network-outbound (remote ip "localhost:*"))');
+    expect(profile).toContain('/private/var/run/mDNSResponder');
+    expect(profile.indexOf('(deny network-outbound)')).toBeLessThan(profile.indexOf('localhost:*'));
+  });
+
+  it('普通 App 用 sandbox-exec 包住；Chromium 再追加 --proxy-server 参数', () => {
+    const base = { executablePath: '/Applications/Demo.app/Contents/MacOS/Demo' };
+    const native = buildLaunchSpec({ ...base, kind: 'native' }, DEFAULT_PROXY, { HOME: '/Users/demo' });
+    expect(native.command).toBe('/usr/bin/sandbox-exec');
+    expect(native.args[0]).toBe('-p');
+    expect(native.args[1]).toContain('(deny network-outbound)');
+    expect(native.args[2]).toBe(base.executablePath);
+    expect(native.args).toHaveLength(3);
+
+    const chromium = buildLaunchSpec({ ...base, kind: 'chromium' }, DEFAULT_PROXY, {});
+    expect(chromium.args).toContain('--no-sandbox');
+    expect(chromium.args).toContain('--proxy-server=http://127.0.0.1:7890');
+    expect(chromium.args).toContain('--proxy-bypass-list=localhost;127.0.0.1;::1');
+  });
+
+  it('代理环境变量把大小写、ALL_PROXY 与 NO_PROXY 都设好，并保留原环境', () => {
+    const env = proxyEnvironment({ httpPort: 18080, socks5Port: 18081 }, { HOME: '/Users/demo', PATH: '/usr/bin' });
+    expect(env.HOME).toBe('/Users/demo');
+    expect(env.HTTP_PROXY).toBe('http://127.0.0.1:18080');
+    expect(env.HTTPS_PROXY).toBe('http://127.0.0.1:18080');
+    expect(env.http_proxy).toBe('http://127.0.0.1:18080');
+    expect(env.https_proxy).toBe('http://127.0.0.1:18080');
+    expect(env.ALL_PROXY).toBe('socks5h://127.0.0.1:18081');
+    expect(env.NO_PROXY).toBe('localhost,127.0.0.1,::1');
+    expect(env.NODE_USE_ENV_PROXY).toBe('1');
+  });
+
+  it('通过 Frameworks 目录名或 bundleId 判断 Chromium/Electron', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'chromium-kind-'));
+    try {
+      mkdirSync(path.join(dir, 'Contents', 'Frameworks', 'Electron Framework.framework'), { recursive: true });
+      expect(isChromiumKind(dir, 'com.example.demo')).toBe(true);
+      srm(dir);
+      expect(isChromiumKind(dir, 'com.google.Chrome')).toBe(true);
+      expect(isChromiumKind('/no/such/app', 'com.example.native')).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('配置与进程匹配', () => {
+  it('默认配置和非法配置都能回退到安全默认值', () => {
+    const saved = loadConfig('/this/path/does/not/exist.json');
+    expect(saved).toEqual(defaultConfig());
+    expect(normalizeConfig({ configuredApps: ['/a.app', 1, '/a.app'], proxy: { httpPort: 'bad' } })).toEqual({
+      configuredApps: ['/a.app'],
+      proxy: DEFAULT_PROXY,
+      network: { relayWsUrl: '' },
+    });
+  });
+
+  it('saveConfig 原子写入 0600，并可被 loadConfig 读回', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'desktop-store-'));
+    try {
+      const file = path.join(dir, 'config.json');
+      const config = { configuredApps: ['/Applications/Demo.app'], proxy: { httpPort: 7890, socks5Port: 7891 }, network: { relayWsUrl: '' } };
+      saveConfig(file, config);
+      expect(loadConfig(file)).toEqual(config);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      const raw = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+      expect(raw).toEqual(config);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('findRunningPids 只匹配完整可执行路径所在进程', () => {
+    const processes = [
+      { pid: 1, command: '/Applications/Demo.app/Contents/MacOS/Demo --flag' },
+      { pid: 2, command: '/Applications/Demo.app/Contents/MacOS/Demo Helper' },
+      { pid: 3, command: '/usr/bin/other' },
+    ];
+    expect(findRunningPids('/Applications/Demo.app/Contents/MacOS/Demo', processes)).toEqual([1, 2]);
+    expect(findRunningPids('/Applications/Other.app/Contents/MacOS/Other', processes)).toEqual([]);
+  });
+});
+
+function srm(dir: string): void {
+  rmSync(dir, { recursive: true, force: true });
+}

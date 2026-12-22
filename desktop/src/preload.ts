@@ -1,0 +1,16 @@
+import { contextBridge, ipcRenderer } from 'electron';
+
+// 只暴露这些窄 API；renderer 拿不到任意路径、child_process 或 Node。
+contextBridge.exposeInMainWorld('desktopApi', {
+  listApps: (refresh = false) => ipcRenderer.invoke('apps:list', { refresh }),
+  configureApp: (id: string, enabled: boolean) =>
+    ipcRenderer.invoke('apps:configure', { id, enabled }),
+  launchApp: (id: string) => ipcRenderer.invoke('apps:launch', { id }),
+  relaunchApp: (id: string) => ipcRenderer.invoke('apps:relaunch', { id }),
+  status: () => ipcRenderer.invoke('desktop:status'),
+  trafficSnapshot: () => ipcRenderer.invoke('traffic:snapshot'),
+  resetTraffic: () => ipcRenderer.invoke('traffic:reset'),
+  networkView: () => ipcRenderer.invoke('network:view'),
+  saveNetworkSettings: (settings: { relayWsUrl: string; relayToken: string; upstreamProxyUrl: string }) =>
+    ipcRenderer.invoke('network:save', settings),
+});
