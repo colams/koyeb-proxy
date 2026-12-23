@@ -21,8 +21,6 @@ export interface LocalProxyOptions {
   connectTimeoutMs?: number;
   /** 等 relay connected 帧的独立预算（毫秒）；未设时用 openRelayTunnel 默认 15s。 */
   connectedTimeoutMs?: number;
-  /** 绕过 Koyeb relay、直接经上游代理连接的域名后缀；未设时用 DEFAULT_RELAY_BYPASS_HOSTS。 */
-  relayBypassHosts?: string[];
   /** 按连接来源 App 记账：outbound = App→目标，inbound = 目标→App。 */
   trafficObserver?: (identity: ClientIdentity | null, direction: 'inbound' | 'outbound', bytes: number) => void;
   /** 测试可注入；默认用 lsof 按 remotePort 反查本地进程。 */
@@ -98,44 +96,6 @@ export function isDirectHost(host: string): boolean {
   if (net.isIP(lower) === 4 && lower.startsWith('127.')) return true;
   if (net.isIP(lower) === 6 && (lower === '::1' || lower === '0:0:0:0:0:0:0:1')) return true;
   return false;
-}
-
-/**
- * 需要绕过 Koyeb relay、直接经上游代理连接的域名后缀。
- * 腾讯云 COS（*myqcloud.com 等）默认走上游代理直连，**不经过 Koyeb relay**：
- * 实测 relay（Koyeb）连广州 COS 不稳定（403/504 波动，TCP 10s 超时 → 504 是
- * WorkBuddy 10000 的根源），而上游代理直连稳定（0.3s 返回腾讯 COS 自己的
- * AccessDenied XML，证明真连通，非屏蔽响应）。可用 RELAY_BYPASS_HOSTS 覆盖。
- */
-export const DEFAULT_RELAY_BYPASS_HOSTS: readonly string[] = Object.freeze([
-  // 腾讯 COS：relay 连广州 COS 不稳（403/504 波动，TCP 10s 超时）；.4 直连稳定。
-  '.myqcloud.com',
-  '.qcloud.com',
-  '.myqcloud.cn',
-  '.cos.tencentcos.cn',
-  // WorkBuddy 自身域名：relay 连 www.workbuddy.ai 慢（实测 7.9–12.4s，常耗尽 10s 共享预算
-  // 导致 RELAY_WS_TIMEOUT）；.4 直连 0.39s 返回 200。
-  '.workbuddy.ai',
-  '.workbuddy.cn',
-]);
-
-export function isRelayBypassHost(host: string, suffixes: readonly string[] = DEFAULT_RELAY_BYPASS_HOSTS): boolean {
-  const lower = host.toLowerCase();
-  return suffixes.some((suffix) => {
-    const s = suffix.toLowerCase();
-    if (s.startsWith('.')) return lower === s.slice(1) || lower.endsWith(s);
-    return lower === s || lower.endsWith('.' + s);
-  });
-}
-
-/** 解析 RELAY_BYPASS_HOSTS（逗号分隔后缀），空/未设返回默认清单。 */
-export function parseRelayBypassHosts(raw: string | undefined): string[] {
-  const text = String(raw ?? '').trim();
-  if (!text) return [...DEFAULT_RELAY_BYPASS_HOSTS]; // 默认空：腾讯系必须走 relay
-  return text
-    .split(',')
-    .map((item) => item.trim().toLowerCase())
-    .filter((item) => /^(\.[a-z0-9-]+)+$/.test(item) || /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(item));
 }
 
 function listen(server: net.Server, port: number): Promise<number> {
@@ -359,11 +319,6 @@ export class LocalProxyService {
         throw proxyError('SELF_LOOP', '不能通过本地代理访问本地代理自身');
       }
       return { kind: 'socket', socket: await connectDirect(host, port, timeoutMs) };
-    }
-    // 国内云服务（如腾讯云 COS）绕过 Koyeb 海外 relay：relay 连不上、国内上游代理能直连。
-    if (isRelayBypassHost(host, this.options.relayBypassHosts)) {
-      if (!this.options.upstream) throw proxyError('UPSTREAM_NOT_CONFIGURED', '该域名需要绕过 relay 直连，但尚未配置上游代理');
-      return { kind: 'socket', socket: await connectViaUpstream(this.options.upstream, host, port, timeoutMs) };
     }
     if (!this.options.relay) throw proxyError('RELAY_NOT_CONFIGURED', '尚未配置 Koyeb relay');
     if (!this.options.upstream) throw proxyError('UPSTREAM_NOT_CONFIGURED', '尚未配置上游代理');

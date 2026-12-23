@@ -29,6 +29,25 @@ import type {
   StoredNetworkConfig,
 } from './types';
 
+/**
+ * 单实例锁：客户端只允许一个实例运行。第二个实例启动时直接退出，
+ * 第一个实例收到 'second-instance' 事件后把已有窗口拉到前台。
+ * 同时避免两个实例同时抢占内置 local-proxy 的 7890/7891 端口（EADDRINUSE）。
+ */
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    } else {
+      createWindow();
+    }
+  });
+}
+
 let mainWindow: BrowserWindow | null = null;
 let configPath = '';
 let config: StoredConfig;
@@ -157,7 +176,6 @@ function resolveNetworkSettings(): LocalProxyEnvSettings {
     upstream: savedUpstream ?? env.upstream ?? null,
     relay: wsUrl ? { wsUrl, token, colams: readRelayColams(process.env) } : null,
     connectedTimeoutMs: env.connectedTimeoutMs,
-    relayBypassHosts: env.relayBypassHosts,
   };
 }
 
@@ -185,7 +203,6 @@ function createLocalProxyService(): LocalProxyService {
     upstream: settings.upstream,
     relay: settings.relay,
     connectedTimeoutMs: settings.connectedTimeoutMs,
-    relayBypassHosts: settings.relayBypassHosts,
     trafficObserver: (identity, direction, bytes) => trafficStats?.record(identity, direction, bytes),
     onTunnelError: notifyTunnelError,
   });
