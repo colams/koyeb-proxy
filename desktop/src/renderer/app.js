@@ -241,21 +241,6 @@ async function handleLaunch(id) {
       await afterChange();
       return;
     }
-    if (result.code === 'ALREADY_RUNNING') {
-      const ok = window.confirm(
-        `「${result.appName}」正在运行。\n\n当前实例可能不是由本软件按当前路由配置启动的。要退出它并重新启动吗？`,
-      );
-      if (ok) {
-        const restart = await api.relaunchApp(id);
-        if (restart.ok) {
-          showToast(`已退出旧实例并重新启动「${restart.appName}」 · PID ${restart.pid}`, 'success');
-          await afterChange();
-        } else {
-          showToast(`${restart.message || '重新启动失败'}${restart.code ? `（${restart.code}）` : ''}`, 'error');
-        }
-      }
-      return;
-    }
     showToast(`${result.message || '启动失败'}${result.code ? `（${result.code}）` : ''}`, 'error');
   } catch (error) {
     showToast(`启动失败：${error.message || error}`, 'error');

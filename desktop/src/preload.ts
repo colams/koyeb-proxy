@@ -6,7 +6,6 @@ contextBridge.exposeInMainWorld('desktopApi', {
   setAppRouting: (id: string, routing: { proxy: boolean; relay: boolean }) =>
     ipcRenderer.invoke('apps:routing', { id, proxy: routing.proxy, relay: routing.relay }),
   launchApp: (id: string) => ipcRenderer.invoke('apps:launch', { id }),
-  relaunchApp: (id: string) => ipcRenderer.invoke('apps:relaunch', { id }),
   status: () => ipcRenderer.invoke('desktop:status'),
   trafficSnapshot: () => ipcRenderer.invoke('traffic:snapshot'),
   resetTraffic: () => ipcRenderer.invoke('traffic:reset'),

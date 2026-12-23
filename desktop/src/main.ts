@@ -318,7 +318,7 @@ async function waitForPidsExit(pids: number[], timeoutMs = 5000): Promise<number
   return alive;
 }
 
-async function launchThroughProxy(id: string, restartIfRunning: boolean): Promise<LaunchResult> {
+async function launchThroughProxy(id: string): Promise<LaunchResult> {
   const entries = await getAppEntries();
   const appInfo = entries.find((entry) => entry.id === id);
   if (!appInfo) {
@@ -333,18 +333,10 @@ async function launchThroughProxy(id: string, restartIfRunning: boolean): Promis
     return { ok: false, code: 'SANDBOX_UNAVAILABLE', message: '走本地代理需要 /usr/bin/sandbox-exec，当前系统找不到。' };
   }
 
-  // 每次都重新看进程，避免用户刚在 Dock 里打开过的实例绕过代理。
+  // 每次都重新看进程：已运行时直接退出旧实例再启动（不再询问），
+  // 避免刚在 Dock 里打开过的实例绕过当前路由配置。
   const before = await listProcesses();
-  let pids = findRunningPids(appInfo.executablePath, before);
-  if (pids.length > 0 && !restartIfRunning) {
-    return {
-      ok: false,
-      code: 'ALREADY_RUNNING',
-      pids,
-      appName: appInfo.name,
-      message: '该 App 正在运行；当前实例可能没有经过代理。是否要退出并重新启动？',
-    };
-  }
+  const pids = findRunningPids(appInfo.executablePath, before);
   if (pids.length > 0) {
     for (const pid of pids) {
       try { process.kill(pid, 'SIGTERM'); } catch {}
@@ -478,14 +470,10 @@ function registerIpc(): void {
   ipcMain.handle('apps:launch', async (_event, payload: unknown): Promise<LaunchResult> => {
     const id = (payload as { id?: unknown } | undefined)?.id;
     if (typeof id !== 'string') return { ok: false, code: 'BAD_REQUEST', message: '参数错误' };
-    return launchThroughProxy(id, false);
+    return launchThroughProxy(id);
   });
 
-  ipcMain.handle('apps:relaunch', async (_event, payload: unknown): Promise<LaunchResult> => {
-    const id = (payload as { id?: unknown } | undefined)?.id;
-    if (typeof id !== 'string') return { ok: false, code: 'BAD_REQUEST', message: '参数错误' };
-    return launchThroughProxy(id, true);
-  });
+
 }
 
 function createWindow(): void {

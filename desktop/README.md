@@ -13,7 +13,7 @@ macOS Electron 桌面端。Electron main 启动时自动开启内置 local-proxy
   - 给子进程注入 `HTTP_PROXY`/`HTTPS_PROXY`（大小写都设）、`ALL_PROXY=socks5h://127.0.0.1:7891`、`NO_PROXY`、`NODE_USE_ENV_PROXY=1`；
   - Chromium / Electron 类 App 追加 `--no-sandbox --proxy-server=http://127.0.0.1:7890 --proxy-bypass-list=localhost;127.0.0.1;::1`；
   - sandbox 策略 `(deny network-outbound)` 只放行 `localhost:*` 与系统 DNS 的 mDNSResponder unix socket；
-  - App 已运行则询问是否退出旧实例并重启；启动 600ms 后检查进程是否还在（`EXITED_EARLY`）。
+  - App 已运行则直接退出旧实例并重启（不询问）；启动 600ms 后检查进程是否还在（`EXITED_EARLY`）。
 - 状态条显示 `sandbox-exec` 是否可用、内置 local-proxy 7890/7891 是否监听中、relay 是否已配置。
 - **内置 local-proxy**（Electron main 内，不需要单独进程）：
   - `localhost` / `*.local` / `127.*` / `::1` 直连；其它目标默认走「上游 HTTP CONNECT → TLS → Koyeb relay `/tunnel` → 目标」；
@@ -73,7 +73,7 @@ npm test            # Vitest：4 个文件、25 项
 
 1. `npm start` 打开窗口，应看到「走代理的 App」和「添加本地 App」；状态条显示 `sandbox-exec ✓ 可用`、`本地代理 7890 / 7891 ✓ 监听中`。可用 `lsof -nP -iTCP:7890 -sTCP:LISTEN` 确认是 Electron 进程在监听。
 2. 在「App 路由配置」列表里给目标 App 打开「走本地代理」（需要 sandbox-exec）或「走 Koyeb 中继」开关。
-3. 点该行的「启动」；若已在运行会问是否退出并重启。成功显示 PID，列表变为正在运行。
+3. 点该行的「启动」；若已在运行会直接退出旧实例并重启。成功显示 PID，列表变为正在运行。
 4. 可看到命令含 `--no-sandbox --proxy-server=http://127.0.0.1:7890`。外部目标还需要配置 relay（见下）；否则得到 502 `RELAY_NOT_CONFIGURED`。
 5. 流量统计：启动一个本机 HTTP 服务，用 `curl -x http://127.0.0.1:7890 --proxytunnel --noproxy '' http://127.0.0.1:<端口>/` 走一次，约 1 秒后「网络流量」出现 `curl` 行。
 6. sandbox 基本效果（不依赖 Electron）：
