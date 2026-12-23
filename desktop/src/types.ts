@@ -43,6 +43,13 @@ export interface SaveNetworkSettingsResult {
   settings?: NetworkSettingsView;
 }
 
+export interface RelayTestResult {
+  ok: boolean;
+  code: string | null;
+  message: string;
+  used: { wsUrl?: string; upstream?: string | null; colams?: string; hasToken: boolean };
+}
+
 export interface SandboxStatus {
   available: boolean;
   path: string;

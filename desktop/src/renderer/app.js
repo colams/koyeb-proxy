@@ -329,6 +329,36 @@ $('saveNetworkButton').addEventListener('click', async () => {
   }
 });
 
+$('testRelayButton').addEventListener('click', async () => {
+  if (busy) return;
+  busy = true;
+  const button = $('testRelayButton');
+  button.disabled = true;
+  const resultEl = $('relayTestResult');
+  resultEl.hidden = false;
+  resultEl.className = 'note';
+  resultEl.textContent = '测试中：上游 CONNECT → TLS → WS 升级 → connect 帧 → connected…';
+  try {
+    const result = await api.testRelay();
+    if (result.ok) {
+      resultEl.textContent = '✓ ' + result.message;
+      resultEl.className = 'note ok';
+      showToast('relay 链路正常', 'success');
+    } else {
+      const used = result.used;
+      const detail = '使用配置：' + (used.wsUrl || '未配置') + ' · 上游 ' + (used.upstream ?? '未配置') + ' · colams ' + (used.colams || '未配置') + (used.hasToken ? ' · 已带 token' : ' · 未带 token');
+      resultEl.textContent = '✗ ' + result.message + '（' + result.code + '）\n' + detail;
+      resultEl.className = 'note error';
+      showToast('relay 测试失败：' + result.code, 'error');
+    }
+  } catch (error) {
+    resultEl.textContent = '✗ 测试异常：' + (error.message || error);
+    resultEl.className = 'note error';
+  } finally {
+    busy = false;
+    button.disabled = false;
+  }
+});
 $('resetTrafficButton').addEventListener('click', async () => {
   if (!window.confirm('确定要把累计流量统计清零吗？')) return;
   try {

@@ -188,6 +188,16 @@ function socksRepForError(code: string): number {
   return 0x01;
 }
 
+export interface RelayTestResult {
+  ok: boolean;
+  /** 失败时的错误码（成功时为 null），例如 RELAY_AUTH_FAILED / HOST_NOT_ALLOWED / CONNECT_TIMEOUT。 */
+  code: string | null;
+  /** 人读结果。 */
+  message: string;
+  /** 测试时使用的配置快照（不含 token 明文）；未配置时对应字段为 undefined。 */
+  used: { wsUrl?: string; upstream?: string | null; colams?: string; hasToken: boolean };
+}
+
 export class LocalProxyService {
   private readonly options: LocalProxyOptions;
   private httpServer: http.Server | null = null;
@@ -238,6 +248,37 @@ export class LocalProxyService {
       this.lastError = (error as Error).message;
       await this.stop();
       throw error;
+    }
+  }
+
+  /**
+   * 端到端测试 relay 链路：上游 CONNECT → TLS → WS 升级 → connect 帧 → connected。
+   * 不经过 local-proxy 的 HTTP/SOCKS 入口，直接用当前注入的 upstream/relay 配置。
+   * 成功后立即关闭隧道，不留下连接。
+   */
+  async testRelay(targetHost = 'www.qq.com', targetPort = 443, timeoutMs = 10_000): Promise<RelayTestResult> {
+    const relay = this.options.relay;
+    const upstream = this.options.upstream;
+    if (!relay) {
+      return { ok: false, code: 'RELAY_NOT_CONFIGURED', message: '尚未配置 Koyeb 中继（RELAY_WS_URL）', used: { hasToken: false } };
+    }
+    if (!upstream) {
+      return { ok: false, code: 'UPSTREAM_NOT_CONFIGURED', message: '尚未配置上游代理（KOYEB_UPSTREAM_PROXY / HTTPS_PROXY 等）', used: { wsUrl: relay.wsUrl, colams: relay.colams, hasToken: Boolean(relay.token) } };
+    }
+    const used: RelayTestResult['used'] = {
+      wsUrl: relay.wsUrl,
+      upstream: `${upstream.host}:${upstream.port}`,
+      colams: relay.colams,
+      hasToken: Boolean(relay.token),
+    };
+    try {
+      const tunnel = await openRelayTunnel({ upstream, relay, host: targetHost, port: targetPort, timeoutMs });
+      tunnel.ws.close(1000, 'test ok');
+      return { ok: true, code: null, message: `链路正常（${targetHost}:${targetPort} 经 relay 可达）`, used };
+    } catch (error) {
+      const code = typeof (error as NodeJS.ErrnoException).code === 'string' ? (error as NodeJS.ErrnoException).code as string : 'CONNECT_FAILED';
+      const message = error instanceof Error ? error.message : code;
+      return { ok: false, code, message, used };
     }
   }
 

@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('desktopApi', {
   trafficSnapshot: () => ipcRenderer.invoke('traffic:snapshot'),
   resetTraffic: () => ipcRenderer.invoke('traffic:reset'),
   networkView: () => ipcRenderer.invoke('network:view'),
+  testRelay: () => ipcRenderer.invoke('relay:test'),
   saveNetworkSettings: (settings: { relayWsUrl: string; relayToken: string; upstreamProxyUrl: string }) =>
     ipcRenderer.invoke('network:save', settings),
   onNotice: (callback: (notice: { message: string; kind?: string }) => void) => {

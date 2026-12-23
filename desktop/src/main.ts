@@ -19,6 +19,7 @@ import type {
   DesktopStatus,
   LaunchResult,
   NetworkSettingsView,
+  RelayTestResult,
   SaveNetworkSettingsResult,
   ScannedApp,
   SandboxStatus,
@@ -331,6 +332,11 @@ function registerIpc(): void {
   ipcMain.handle('traffic:reset', (): TrafficSnapshot => trafficStats?.reset() ?? trafficSnapshot());
 
   ipcMain.handle('network:view', (): NetworkSettingsView => networkSettingsView());
+
+  ipcMain.handle('relay:test', async (): Promise<RelayTestResult> => {
+    const service = localProxy ?? createLocalProxyService();
+    return service.testRelay();
+  });
 
   ipcMain.handle('network:save', async (_event, payload: unknown): Promise<SaveNetworkSettingsResult> => {
     const input = (payload ?? {}) as { relayWsUrl?: unknown; relayToken?: unknown; upstreamProxyUrl?: unknown };

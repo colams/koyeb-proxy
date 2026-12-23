@@ -52,9 +52,13 @@
         </div>
         <div class="form-actions">
           <button id="saveNetworkButton" class="btn primary" type="button">保存并应用</button>
+          <button id="testRelayButton" class="btn ghost" type="button">测试连接</button>
+          <button id="testRelayButton" class="btn ghost" type="button">测试连接</button>
           <span id="networkHint" class="note">正在读取网络设置…</span>
         </div>
+        <p id="relayTestResult" class="note" hidden></p>
         <p class="note">token 留空则保持现有；上游代理留空则继续用环境变量。目标域名白名单在 Koyeb 的 RELAY_ALLOWED_HOSTS 环境变量中设置。</p>
+        <p id="relayTestResult" class="note" hidden></p>
       </section>
 
       <section class="panel traffic-panel">
