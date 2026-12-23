@@ -166,12 +166,12 @@ function renderStatus() {
 }
 
 function routingOf(appId) {
-  return state.appRouting[appId] ?? { proxy: false, relay: false };
+  return state.appRouting[appId] ?? { proxy: false, relay: false, sandbox: true };
 }
 
 function routingSummary(routing) {
   const parts = [];
-  if (routing.proxy) parts.push('本地代理');
+  if (routing.proxy) parts.push(routing.sandbox === false ? '本地代理（未套沙箱）' : '本地代理');
   if (routing.relay) parts.push('Koyeb 中继');
   return parts.length ? parts.join(' + ') : '普通启动（不限制网络）';
 }
@@ -201,6 +201,10 @@ function renderApps() {
         <label class="toggle">
           <input type="checkbox" data-action="routing" data-field="relay" data-id="${esc(app.id)}" ${routing.relay ? 'checked' : ''} />
           <span>走 Koyeb 中继</span>
+        </label>
+        <label class="toggle">
+          <input type="checkbox" data-action="routing" data-field="sandbox" data-id="${esc(app.id)}" ${routing.sandbox !== false ? 'checked' : ''} />
+          <span>套沙箱</span>
         </label>
       </div>
       <div class="actions">
@@ -237,7 +241,9 @@ async function handleLaunch(id) {
   try {
     const result = await api.launchApp(id);
     if (result.ok) {
-      showToast(`已通过 sandbox 启动「${result.appName}」 · PID ${result.pid}`, 'success');
+      const routing = routingOf(id);
+      const how = !routing.proxy ? '普通模式' : routing.sandbox === false ? '本地代理（未套沙箱）' : 'sandbox';
+      showToast(`已通过${how}启动「${result.appName}」 · PID ${result.pid}`, 'success');
       await afterChange();
       return;
     }

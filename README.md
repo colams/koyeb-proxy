@@ -42,13 +42,13 @@ relay/                    Koyeb 端 NestJS 12 Web Service
   src/docs.ts             Swagger + Knife4j 文档
   src/config.ts           环境变量解析与 LIMITS
   Dockerfile              多阶段构建（build → runtime）
-  test/                   Vitest：5 个文件、40 项测试
+  test/                   Vitest：5 个文件、42 项测试
 desktop/                  macOS Electron PoC
   src/main.ts             Electron main、IPC、sandbox 启动、内置 local-proxy
   src/local-proxy/        HTTP CONNECT / SOCKS5 / 上游 CONNECT / relay 客户端
   src/launch-plan.ts      sandbox-exec 策略、Chromium 参数、代理环境变量
   src/renderer/           页面
-  test/                   Vitest：4 个文件、20 项测试
+  test/                   Vitest：4 个文件、27 项测试
 docs/                     使用文档、实现文档、审计报告与复现脚本
 ~~~
 
@@ -138,10 +138,10 @@ relay 环境变量（完整语义见 [relay/README.md](relay/README.md)）：
 
 ## 5. 验证状态
 
-- `relay/`: `npm test` → 5 个文件、40 项测试通过；`npm run typecheck` 通过。
-- `desktop/`: `npm test` → 4 个文件、20 项测试通过；`npm run typecheck` 通过。
+- `relay/`: `npm test` → 5 个文件、42 项测试通过；`npm run typecheck` 通过。
+- `desktop/`: `npm test` → 4 个文件、27 项测试通过；`npm run typecheck` 通过。
 - relay 覆盖：`/healthz`、`X-Relay-Colams` 门禁与文档豁免、可选 token 401、`/tunnel` 普通 HTTP 426、域名白名单与默认全放行、全部 DNS 结果私网检查、错误码/close code、超时、并发限制、32 KiB 分帧、心跳、Swagger/Knife4j e2e。
-- desktop 覆盖：sandbox 策略与启动参数、HTTP CONNECT/SOCKS5/直连、带 Basic 认证的上游 CONNECT、流量统计、未配置 relay 的 502、relay 拒绝升级时无未捕获 ws error。
+- desktop 覆盖：sandbox 策略与启动参数、HTTP CONNECT/SOCKS5/直连、带 Basic 认证的上游 CONNECT、流量统计、未配置 relay 的 502、relay 拒绝升级时无未捕获 ws error、codebuddy.ai 上游旁路、只走代理不套沙箱。
 - 未验证：真实 Koyeb 端到端链路、QQ/微信/WorkBuddy 实机、30 分钟长连接、免费实例 1 小时 scale-to-zero 与唤醒。
 
 ## 6. Koyeb 约束

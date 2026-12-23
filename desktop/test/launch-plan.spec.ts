@@ -4,16 +4,19 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { findRunningPids } from '../src/apps';
-import { buildLaunchSpec, buildPlainLaunchSpec, buildSandboxProfile, DEFAULT_PROXY, isChromiumKind, proxyEnvironment } from '../src/launch-plan';
+import { buildLaunchSpec, buildPlainLaunchSpec, buildProxyOnlyLaunchSpec, buildSandboxProfile, DEFAULT_PROXY, isChromiumKind, proxyEnvironment } from '../src/launch-plan';
 import { defaultConfig, loadConfig, normalizeConfig, saveConfig } from '../src/store';
 
 describe('sandbox 启动方案', () => {
-  it('先拒绝所有外部 network-outbound，再只放行 localhost 与 mDNSResponder', () => {
-    const profile = buildSandboxProfile();
+  it('先拒绝所有外部 network-outbound，再放行 localhost、mDNSResponder 与本机 unix socket', () => {
+    const profile = buildSandboxProfile('/Users/demo');
     expect(profile).toContain('(deny network-outbound)');
     expect(profile).toContain('(allow network-outbound (remote ip "localhost:*"))');
     expect(profile).toContain('/private/var/run/mDNSResponder');
+    expect(profile).toContain('^/private/(tmp|var/folders)/');
+    expect(profile).toContain('^/Users/demo/\\.workbuddy(-ai)?/');
     expect(profile.indexOf('(deny network-outbound)')).toBeLessThan(profile.indexOf('localhost:*'));
+    expect(profile.indexOf('(deny network-outbound)')).toBeLessThan(profile.indexOf('unix-socket'));
   });
 
   it('普通 App 用 sandbox-exec 包住；Chromium 再追加 --proxy-server 参数', () => {
@@ -52,6 +55,18 @@ describe('sandbox 启动方案', () => {
     expect(spec.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
   });
 
+  it('只走本地代理、不套沙箱：buildProxyOnlyLaunchSpec 注入代理环境变量但不包 sandbox-exec', () => {
+    const app = { executablePath: '/Applications/Demo.app/Contents/MacOS/Demo', kind: 'chromium' as const };
+    const spec = buildProxyOnlyLaunchSpec(app, DEFAULT_PROXY, { HOME: '/Users/demo', ELECTRON_RUN_AS_NODE: '1' });
+    expect(spec.command).toBe(app.executablePath);
+    expect(spec.args).toContain('--no-sandbox');
+    expect(spec.args).toContain('--proxy-server=http://127.0.0.1:7890');
+    expect(spec.args).not.toContain('-p');
+    expect(spec.env.HTTPS_PROXY).toBe('http://127.0.0.1:7890');
+    expect(spec.env.ALL_PROXY).toBe('socks5h://127.0.0.1:7891');
+    expect(spec.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+  });
+
   it('通过 Frameworks 目录名或 bundleId 判断 Chromium/Electron', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'chromium-kind-'));
     try {
@@ -72,15 +87,19 @@ describe('配置与进程匹配', () => {
     expect(saved).toEqual(defaultConfig());
     // 新格式：appRouting 直接解析
     expect(normalizeConfig({ appRouting: { '/a.app': { proxy: true, relay: true } }, proxy: { httpPort: 'bad' } })).toEqual({
-      appRouting: { '/a.app': { proxy: true, relay: true } },
+      appRouting: { '/a.app': { proxy: true, relay: true, sandbox: true } },
       proxy: DEFAULT_PROXY,
       network: { relayWsUrl: '' },
     });
     // 旧格式迁移：configuredApps → { proxy: true, relay: false }
     expect(normalizeConfig({ configuredApps: ['/a.app', 1, '/a.app'], proxy: { httpPort: 'bad' } })).toEqual({
-      appRouting: { '/a.app': { proxy: true, relay: false } },
+      appRouting: { '/a.app': { proxy: true, relay: false, sandbox: true } },
       proxy: DEFAULT_PROXY,
       network: { relayWsUrl: '' },
+    });
+    // sandbox 显式 false 要保留（只走代理、不套沙箱）
+    expect(normalizeConfig({ appRouting: { '/a.app': { proxy: true, relay: true, sandbox: false } } }).appRouting['/a.app']).toEqual({
+      proxy: true, relay: true, sandbox: false,
     });
   });
 
@@ -88,7 +107,7 @@ describe('配置与进程匹配', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'desktop-store-'));
     try {
       const file = path.join(dir, 'config.json');
-      const config = { appRouting: { '/Applications/Demo.app': { proxy: true, relay: false } }, proxy: { httpPort: 7890, socks5Port: 7891 }, network: { relayWsUrl: '' } };
+      const config = { appRouting: { '/Applications/Demo.app': { proxy: true, relay: false, sandbox: true } }, proxy: { httpPort: 7890, socks5Port: 7891 }, network: { relayWsUrl: '' } };
       saveConfig(file, config);
       expect(loadConfig(file)).toEqual(config);
       expect(statSync(file).mode & 0o777).toBe(0o600);

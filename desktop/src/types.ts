@@ -29,6 +29,8 @@ export interface AppRouting {
   proxy: boolean;
   /** 经 Koyeb 中继：本地代理把非本机目标转发到 Koyeb relay。只影响 local-proxy 行为，不改变 App 启动方式。 */
   relay: boolean;
+  /** 「走本地代理」时是否再套 sandbox-exec 限制出网（默认 true）。false = 只注入代理环境变量，不套沙箱。 */
+  sandbox: boolean;
 }
 
 export interface StoredConfig {

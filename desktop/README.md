@@ -64,15 +64,15 @@ npm start
 ~~~bash
 npm run build       # tsc + 复制 renderer
 npm run typecheck   # tsc --noEmit
-npm test            # Vitest：4 个文件、25 项
+npm test            # Vitest：4 个文件、27 项
 ~~~
 
-25 项覆盖：sandbox profile、Chromium 参数、代理环境变量、Chromium 检测、配置读写（0600 原子写入）、进程匹配、local-proxy 的 HTTP CONNECT / SOCKS5 / 直连 / 未配置 relay 的 502 / 带 Basic 认证的上游 CONNECT、只设 wsUrl 即启用 relay 的设置读取、流量统计（出站/入站/总量、按 App 归因、持久化、清零、lsof 反查），以及「relay 拒绝 WebSocket 升级时不产生未捕获 ws error」、token 保存/回读/清除的 store 持久化。「测试连接」按钮的端到端探测逻辑复用 `openRelayTunnel`，不新增测试文件。
+27 项覆盖：sandbox profile、Chromium 参数、代理环境变量、Chromium 检测、配置读写（0600 原子写入）、进程匹配、local-proxy 的 HTTP CONNECT / SOCKS5 / 直连 / 未配置 relay 的 502 / 带 Basic 认证的上游 CONNECT / 只设 wsUrl 即启用 relay 的设置读取 / `codebuddy.ai` 直连上游旁路（`isUpstreamDirectHost`）、流量统计（出站/入站/总量、按 App 归因、持久化、清零、lsof 反查），以及「relay 拒绝 WebSocket 升级时不产生未捕获 ws error」、token 保存/回读/清除的 store 持久化、`buildProxyOnlyLaunchSpec`（只走代理不套沙箱）、`normalizeConfig` 的 `sandbox` 默认值。「测试连接」按钮的端到端探测逻辑复用 `openRelayTunnel`，不新增测试文件。
 
 ## 手动验收
 
 1. `npm start` 打开窗口，应看到「走代理的 App」和「添加本地 App」；状态条显示 `sandbox-exec ✓ 可用`、`本地代理 7890 / 7891 ✓ 监听中`。可用 `lsof -nP -iTCP:7890 -sTCP:LISTEN` 确认是 Electron 进程在监听。
-2. 在「App 路由配置」列表里给目标 App 打开「走本地代理」（需要 sandbox-exec）或「走 Koyeb 中继」开关。
+2. 在「App 路由配置」列表里给目标 App 打开「走本地代理」（默认需 sandbox-exec，取消「套沙箱」则只走代理不限制出网）或「走 Koyeb 中继」开关。
 3. 点该行的「启动」；若已在运行会直接退出旧实例并重启。成功显示 PID，列表变为正在运行。
 4. 可看到命令含 `--no-sandbox --proxy-server=http://127.0.0.1:7890`。外部目标还需要配置 relay（见下）；否则得到 502 `RELAY_NOT_CONFIGURED`。
 5. 流量统计：启动一个本机 HTTP 服务，用 `curl -x http://127.0.0.1:7890 --proxytunnel --noproxy '' http://127.0.0.1:<端口>/` 走一次，约 1 秒后「网络流量」出现 `curl` 行。

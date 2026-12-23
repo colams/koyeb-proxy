@@ -3,7 +3,7 @@ import * as http from 'node:http';
 import * as net from 'node:net';
 import { once } from 'node:events';
 
-import { LocalProxyService, isDirectHost, parseAuthority } from '../src/local-proxy/local-proxy';
+import { LocalProxyService, isDirectHost, isUpstreamDirectHost, parseAuthority } from '../src/local-proxy/local-proxy';
 import { connectViaUpstream, parseUpstreamProxy } from '../src/local-proxy/upstream';
 import { readLocalProxyEnv } from '../src/local-proxy/settings';
 import { defaultConfig, loadConfig, saveConfig } from '../src/store';
@@ -129,6 +129,47 @@ describe('local-proxy 核心', () => {
     expect(isDirectHost('127.12.0.1')).toBe(true);
     expect(isDirectHost('foo.local')).toBe(true);
     expect(isDirectHost('www.qq.com')).toBe(false);
+    expect(isUpstreamDirectHost('www.codebuddy.ai')).toBe(true);
+    expect(isUpstreamDirectHost('codebuddy.ai')).toBe(true);
+    expect(isUpstreamDirectHost('www.codebuddy.ai.')).toBe(true);
+    expect(isUpstreamDirectHost('evilcodebuddy.ai')).toBe(false);
+    expect(isUpstreamDirectHost('codebuddy.ai.evil.com')).toBe(false);
+    expect(isUpstreamDirectHost('www.workbuddy.ai')).toBe(false);
+  });
+
+  it('codebuddy.ai 绕过 relay，直接经上游代理 CONNECT（relay 的 PRIVATE_ADDRESS 绕行）', async () => {
+    const echoPort = await startEcho();
+    const targets: string[] = [];
+    const fakeProxy = http.createServer();
+    fakeProxy.on('connect', (req, client) => {
+      targets.push(req.url ?? '');
+      const upstream = net.connect({ host: '127.0.0.1', port: echoPort });
+      upstream.once('connect', () => {
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        client.pipe(upstream); upstream.pipe(client);
+      });
+      upstream.once('error', () => client.destroy());
+    });
+    const proxyPort = await listen(fakeProxy);
+    cleanups.push(async () => { await new Promise<void>((resolve) => fakeProxy.close(() => resolve())); });
+    const service = new LocalProxyService({
+      httpPort: 0, socks5Port: 0,
+      upstream: { host: '127.0.0.1', port: proxyPort },
+      relay: { wsUrl: 'wss://relay.test/tunnel', token: '', colams: 'test-colams' },
+    });
+    cleanups.push(() => service.stop());
+    await service.start();
+    const client = net.connect({ host: '127.0.0.1', port: service.httpPort });
+    cleanups.push(() => { client.destroy(); });
+    await once(client, 'connect');
+    const data = inbox(client);
+    client.write('CONNECT www.codebuddy.ai:443 HTTP/1.1\r\nHost: www.codebuddy.ai:443\r\n\r\n');
+    const header = await data.waitFor((b) => b.includes('\r\n\r\n'));
+    expect(header.toString('latin1')).toContain('HTTP/1.1 200 Connection Established');
+    expect(targets).toEqual(['www.codebuddy.ai:443']);
+    client.write('hello codebuddy');
+    const echoed = await data.waitFor((b) => b.includes('hello codebuddy'));
+    expect(echoed.toString()).toContain('hello codebuddy');
   });
 
   it('parseUpstreamProxy / connectViaUpstream：带 Basic 认证的 CONNECT 可连通', async () => {

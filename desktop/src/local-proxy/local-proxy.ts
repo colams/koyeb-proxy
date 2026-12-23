@@ -98,6 +98,19 @@ export function isDirectHost(host: string): boolean {
   return false;
 }
 
+/**
+ * relay 的 SSRF 校验会对 DNS 的所有结果做公网检查。relay 所在环境若把某些域名解析到
+ * 非公网地址（实测 www.codebuddy.ai → PRIVATE_ADDRESS，本地 DNS 是公网 43.169.32.91），
+ * 这些域名就绕过 relay，直接走「上游 HTTP 代理 CONNECT → 目标」。
+ * 只按精确后缀匹配，不做通配。
+ */
+const DIRECT_UPSTREAM_HOST_SUFFIXES = ['codebuddy.ai'];
+
+export function isUpstreamDirectHost(host: string): boolean {
+  const lower = host.toLowerCase().replace(/\.$/, '');
+  return DIRECT_UPSTREAM_HOST_SUFFIXES.some((suffix) => lower === suffix || lower.endsWith(`.${suffix}`));
+}
+
 function listen(server: net.Server, port: number): Promise<number> {
   return new Promise((resolve, reject) => {
     const onError = (err: Error): void => { server.off('listening', onListening); reject(err); };
@@ -319,6 +332,10 @@ export class LocalProxyService {
         throw proxyError('SELF_LOOP', '不能通过本地代理访问本地代理自身');
       }
       return { kind: 'socket', socket: await connectDirect(host, port, timeoutMs) };
+    }
+    if (isUpstreamDirectHost(host)) {
+      if (!this.options.upstream) throw proxyError('UPSTREAM_NOT_CONFIGURED', '尚未配置上游代理');
+      return { kind: 'socket', socket: await connectViaUpstream(this.options.upstream, host, port, timeoutMs) };
     }
     if (!this.options.relay) throw proxyError('RELAY_NOT_CONFIGURED', '尚未配置 Koyeb relay');
     if (!this.options.upstream) throw proxyError('UPSTREAM_NOT_CONFIGURED', '尚未配置上游代理');

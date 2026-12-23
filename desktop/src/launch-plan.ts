@@ -10,14 +10,23 @@ export const DEFAULT_PROXY: ProxySettings = { httpPort: 7890, socks5Port: 7891 }
  * mDNSResponder 的 unix socket 是 macOS 系统 DNS 解析通道（getaddrinfo 不是 UDP 53）。
  * 这是 Seatbelt 的 allow 规则顺序：deny network-outbound 后更具体的 localhost allow 才能放行。
  */
-export function buildSandboxProfile(): string {
-  return [
+export function buildSandboxProfile(homeDir: string = process.env.HOME ?? ''): string {
+  const rules = [
     '(version 1)',
     '(allow default)',
     '(deny network-outbound)',
     '(allow network-outbound (remote ip "localhost:*"))',
     '(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))',
-  ].join('\n');
+    // 本机 App 自己的 unix socket IPC 也要放行：WorkBuddy 的 PAC RPC、editor_sdk、
+    // sandbox-center 等都在用；不放行会 connect EPERM。unix socket 只在本机，
+    // 不涉及外网直连（外部 TCP 仍被上面的 deny 拦住）。
+    '(allow network-outbound (remote unix-socket (path-regex #"^/private/(tmp|var/folders)/")))',
+  ];
+  if (homeDir) {
+    const escapedHome = homeDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    rules.push(`(allow network-outbound (remote unix-socket (path-regex #"^${escapedHome}/\\.workbuddy(-ai)?/")))`);
+  }
+  return rules.join('\n');
 }
 
 export interface LaunchSpec {
@@ -70,6 +79,26 @@ export function buildLaunchSpec(
     args,
     env: proxyEnvironment(proxy, baseEnv),
   };
+}
+
+/**
+ * 「走本地代理」但不套 sandbox-exec：只注入代理环境变量（Chromium 类仍加 --proxy-server），
+ * 与 buildLaunchSpec 的区别只是不用 sandbox-exec 包住。
+ */
+export function buildProxyOnlyLaunchSpec(
+  app: Pick<ScannedApp, 'executablePath' | 'kind'>,
+  proxy: ProxySettings = DEFAULT_PROXY,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): LaunchSpec {
+  const args: string[] = [];
+  if (app.kind === 'chromium') {
+    args.push(
+      '--no-sandbox',
+      `--proxy-server=http://127.0.0.1:${proxy.httpPort}`,
+      '--proxy-bypass-list=localhost;127.0.0.1;::1',
+    );
+  }
+  return { command: app.executablePath, args, env: proxyEnvironment(proxy, baseEnv) };
 }
 
 /**

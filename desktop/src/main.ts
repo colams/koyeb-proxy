@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { findRunningPids, listProcesses, scanInstalledApps } from './apps';
-import { buildLaunchSpec, buildPlainLaunchSpec, SANDBOX_EXECUTABLE } from './launch-plan';
+import { buildLaunchSpec, buildPlainLaunchSpec, buildProxyOnlyLaunchSpec, SANDBOX_EXECUTABLE } from './launch-plan';
 import type { LaunchSpec } from './launch-plan';
 import { LocalProxyService } from './local-proxy/local-proxy';
 import { readLocalProxyEnv, readRelayColams } from './local-proxy/settings';
@@ -346,7 +346,8 @@ async function launchThroughProxy(id: string): Promise<LaunchResult> {
     return { ok: false, code: 'NOT_CONFIGURED', message: '这个 App 还没有配置路由开关。' };
   }
   const useProxy = routing.proxy;
-  if (useProxy && !sandboxStatus().available) {
+  const useSandbox = useProxy && routing.sandbox !== false;
+  if (useSandbox && !sandboxStatus().available) {
     return { ok: false, code: 'SANDBOX_UNAVAILABLE', message: '走本地代理需要 /usr/bin/sandbox-exec，当前系统找不到。' };
   }
 
@@ -371,10 +372,15 @@ async function launchThroughProxy(id: string): Promise<LaunchResult> {
   }
 
   try {
-    // 两个开关都关 → 普通启动（不套 sandbox、不注入代理）；「走本地代理」开 → sandbox-exec + 代理环境变量。
+    // 两个开关都关 → 普通启动（不套 sandbox、不注入代理）；「走本地代理」开 → 代理环境变量，
+    // 其中「套沙箱」勾上（默认）再用 sandbox-exec 限制出网；取消勾选 = 只走代理、不套沙箱。
     // 「走 Koyeb 中继」开关只影响 local-proxy 的转发行为，不改变 App 的启动方式。
-    const spec = useProxy ? buildLaunchSpec(appInfo, config.proxy) : buildPlainLaunchSpec(appInfo);
-    const { pid, stderrText } = useProxy ? await spawnSandboxed(spec) : await spawnPlain(spec);
+    const spec = !useProxy
+      ? buildPlainLaunchSpec(appInfo)
+      : useSandbox
+        ? buildLaunchSpec(appInfo, config.proxy)
+        : buildProxyOnlyLaunchSpec(appInfo, config.proxy);
+    const { pid, stderrText } = useSandbox ? await spawnSandboxed(spec) : await spawnPlain(spec);
 
     // spawn 成功不代表 App 真能跑：sandbox 不兼容或 App 自身启动失败时可能立刻退出。
     await new Promise((resolve) => setTimeout(resolve, 600));
@@ -465,15 +471,20 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('apps:routing', async (_event, payload: unknown): Promise<AppRoutingResult> => {
-    const data = (payload ?? {}) as { id?: unknown; proxy?: unknown; relay?: unknown };
-    if (typeof data.id !== 'string' || typeof data.proxy !== 'boolean' || typeof data.relay !== 'boolean') {
+    const data = (payload ?? {}) as { id?: unknown; proxy?: unknown; relay?: unknown; sandbox?: unknown };
+    if (
+      typeof data.id !== 'string' ||
+      typeof data.proxy !== 'boolean' ||
+      typeof data.relay !== 'boolean' ||
+      (data.sandbox !== undefined && typeof data.sandbox !== 'boolean')
+    ) {
       return { ok: false, code: 'BAD_REQUEST', message: '参数错误' };
     }
     const entries = await getAppEntries();
     if (!entries.some((entry) => entry.id === data.id)) {
       return { ok: false, code: 'APP_NOT_FOUND', message: '找不到这个 App' };
     }
-    const routing: AppRouting = { proxy: data.proxy, relay: data.relay };
+    const routing: AppRouting = { proxy: data.proxy, relay: data.relay, sandbox: data.sandbox !== false };
     const nextConfig: StoredConfig = { ...config, appRouting: { ...config.appRouting, [data.id]: routing } };
     try {
       saveConfig(configPath, nextConfig);
