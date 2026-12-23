@@ -208,6 +208,32 @@ describe('local-proxy 核心', () => {
     expect(readLocalProxyEnv({}).relay).toBeNull();
   });
 
+  it('store：rename 失败时回退为直接写目标文件，不留残留 tmp', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'lp-store-fallback-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const cfgPath = path.join(dir, 'config.json');
+
+    // 第一次正常写
+    saveConfig(cfgPath, { ...defaultConfig(), network: { relayWsUrl: 'wss://a.test/tunnel' } });
+    expect(loadConfig(cfgPath).network.relayWsUrl).toBe('wss://a.test/tunnel');
+
+    // 模拟 rename 失败：让目标路径变成一个目录（rename 到已存在目录会 EISDIR/EPERM）
+    // 这里用更直接的方式：monkey-patch fs.renameSync 抛 EPERM
+    const fs = require('node:fs');
+    const originalRename = fs.renameSync;
+    fs.renameSync = () => { throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }); };
+    try {
+      saveConfig(cfgPath, { ...defaultConfig(), network: { relayWsUrl: 'wss://b.test/tunnel' } });
+    } finally {
+      fs.renameSync = originalRename;
+    }
+    // 回退后内容应已写入目标文件
+    expect(loadConfig(cfgPath).network.relayWsUrl).toBe('wss://b.test/tunnel');
+    // 不应残留 tmp
+    const leftovers = require('node:fs').readdirSync(dir).filter((f: string) => f.endsWith('.tmp'));
+    expect(leftovers).toEqual([]);
+  });
+
   it('store：token 保存后可回读；清除（置空）后字段被删除', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'lp-store-'));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));

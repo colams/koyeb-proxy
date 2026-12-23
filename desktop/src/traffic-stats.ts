@@ -135,20 +135,28 @@ export class TrafficStats {
 
   flush(): void {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    const tmp = `${this.filePath}.${process.pid}.tmp`;
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
-      const tmp = `${this.filePath}.${process.pid}.tmp`;
       const data: Persisted = {
         since: this.since,
         updatedAt: this.updatedAt,
         totals: { outbound: this.outbound, inbound: this.inbound },
         apps: Object.fromEntries(this.apps),
       };
-      fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-      fs.chmodSync(tmp, 0o600);
-      fs.renameSync(tmp, this.filePath);
+      const serialized = JSON.stringify(data, null, 2) + '\n';
+      try {
+        fs.writeFileSync(tmp, serialized, { encoding: 'utf8', mode: 0o600 });
+        fs.chmodSync(tmp, 0o600);
+        fs.renameSync(tmp, this.filePath);
+      } catch {
+        // rename 失败（macOS 沙箱/扩展属性/文件锁）：回退为直接写目标文件，并清理 tmp。
+        fs.writeFileSync(this.filePath, serialized, { encoding: 'utf8', mode: 0o600 });
+        try { fs.unlinkSync(tmp); } catch { /* tmp 可能没写成 */ }
+      }
     } catch {
       // 统计落盘失败不应影响代理转发。
+      try { fs.unlinkSync(tmp); } catch { /* 清理残留 */ }
     }
   }
 }

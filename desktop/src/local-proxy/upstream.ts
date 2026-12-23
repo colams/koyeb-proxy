@@ -13,6 +13,38 @@ export function proxyError(code: string, message: string): Error & { code: strin
   return Object.assign(new Error(message), { code });
 }
 
+/** 超时类错误的结构化详情：把「时间花在哪一步」直接放进错误，toast 与日志可见。 */
+export interface ProxyErrorDetails {
+  /** 已耗时（毫秒）。 */
+  elapsedMs: number;
+  /** 本步预算（毫秒）；共享预算超时可能为 0。 */
+  budgetMs: number;
+  /** 本步描述，如「上游代理 CONNECT」「TLS 握手」「等 connected 帧」。 */
+  step?: string;
+  /** 前面各步的耗时明细，如 ["上游 CONNECT 321ms", "TLS 890ms"]。 */
+  timings?: string[];
+}
+
+/** 在 message 末尾附加可读的耗时明细；details 为空时原样返回。 */
+export function formatErrorDetails(message: string, details?: ProxyErrorDetails): string {
+  if (!details) return message;
+  const parts: string[] = [];
+  if (details.step) parts.push(details.step);
+  parts.push(`耗时 ${details.elapsedMs}ms`);
+  if (details.budgetMs > 0 && details.elapsedMs > details.budgetMs) parts.push(`预算 ${details.budgetMs}ms`);
+  if (details.timings && details.timings.length > 0) parts.push(...details.timings);
+  return `${message}（${parts.join('，')}）`;
+}
+
+/** 带结构化详情的 proxyError。 */
+export type ProxyErrorWithDetails = Error & { code: string; details?: ProxyErrorDetails };
+
+export function proxyErrorWithDetails(code: string, message: string, details?: ProxyErrorDetails): ProxyErrorWithDetails {
+  const error = Object.assign(new Error(formatErrorDetails(message, details)), { code }) as ProxyErrorWithDetails;
+  if (details) error.details = details;
+  return error;
+}
+
 function decodePart(value: string): string {
   try { return decodeURIComponent(value); } catch { return value; }
 }
@@ -77,7 +109,7 @@ export function connectViaUpstream(
       if (settled) return;
       settled = true;
       req.destroy();
-      reject(proxyError('UPSTREAM_TIMEOUT', '上游代理 CONNECT 超时'));
+      reject(proxyErrorWithDetails('UPSTREAM_TIMEOUT', '上游代理 CONNECT 超时', { elapsedMs: Math.max(1, timeoutMs), budgetMs: timeoutMs, step: `上游代理 CONNECT ${upstream.host}:${upstream.port}` }));
     }, Math.max(1, timeoutMs));
 
     function fail(code: string, message: string): void {

@@ -3,7 +3,8 @@ import type { Socket } from 'node:net';
 import { WebSocket } from 'ws';
 import type { RawData } from 'ws';
 
-import { connectViaUpstream, proxyError } from './upstream';
+import { connectViaUpstream, proxyError, proxyErrorWithDetails } from './upstream';
+import type { ProxyErrorDetails } from './upstream';
 import type { UpstreamProxy } from './upstream';
 
 export interface RelayConfig {
@@ -23,6 +24,27 @@ export interface RelayTunnel {
   pendingMessages: PendingMessage[];
 }
 
+/** 建连各步耗时明细；超时错误会把它附进 message，方便定位时间花在哪一步。 */
+export interface RelayStepTimings {
+  upstreamConnectMs?: number;
+  tlsMs?: number;
+  wsHandshakeMs?: number;
+  connectedMs?: number;
+}
+
+function timingsList(t: RelayStepTimings): string[] {
+  const parts: string[] = [];
+  if (t.upstreamConnectMs !== undefined) parts.push(`上游 CONNECT ${t.upstreamConnectMs}ms`);
+  if (t.tlsMs !== undefined) parts.push(`TLS ${t.tlsMs}ms`);
+  if (t.wsHandshakeMs !== undefined) parts.push(`WS 握手 ${t.wsHandshakeMs}ms`);
+  if (t.connectedMs !== undefined) parts.push(`connected ${t.connectedMs}ms`);
+  return parts;
+}
+
+function detailsFor(step: string, elapsedMs: number, budgetMs: number, timings: RelayStepTimings): ProxyErrorDetails {
+  return { elapsedMs, budgetMs, step, timings: timingsList(timings) };
+}
+
 function rawToBuffer(data: RawData): Buffer {
   if (Buffer.isBuffer(data)) return data;
   if (Array.isArray(data)) return Buffer.concat(data);
@@ -39,10 +61,16 @@ export async function openRelayTunnel(options: {
   host: string;
   port: number;
   timeoutMs?: number;
+  /** 等待 relay connected 帧的独立预算（毫秒），默认 15_000。
+   *  与 timeoutMs 的共享预算分开计算：共享预算覆盖前三步（上游 CONNECT + TLS + WS 握手），
+   *  等 connected 是 relay 侧 DNS+TCP 建连目标（跨境可到 10s），不能被前三步挤掉。 */
+  connectedTimeoutMs?: number;
 }): Promise<RelayTunnel> {
   const timeoutMs = options.timeoutMs ?? 10_000;
   const deadline = Date.now() + timeoutMs;
   const remaining = (): number => Math.max(1, deadline - Date.now());
+  const connectedBudgetMs = options.connectedTimeoutMs ?? 15_000;
+  const timings: RelayStepTimings = {};
 
   let relayUrl: URL;
   try {
@@ -61,16 +89,18 @@ export async function openRelayTunnel(options: {
   let ws: WebSocket | null = null;
 
   try {
+    const stepStarted = Date.now();
     rawSocket = await connectViaUpstream(options.upstream, relayUrl.hostname, relayPort, remaining());
+    timings.upstreamConnectMs = Date.now() - stepStarted;
     const connectPromise = new Promise<tls.TLSSocket>((resolve, reject) => {
-      const timer = setTimeout(() => reject(proxyError('RELAY_TLS_TIMEOUT', '连接 Koyeb relay 的 TLS 握手超时')), remaining());
+      const timer = setTimeout(() => reject(proxyErrorWithDetails('RELAY_TLS_TIMEOUT', '连接 Koyeb relay 的 TLS 握手超时', detailsFor('TLS 握手', Date.now() - stepStarted, remaining(), timings))), remaining());
       const sock = tls.connect({
         socket: rawSocket as Socket,
         servername: relayUrl.hostname,
         ALPNProtocols: ['http/1.1'],
       });
       tlsSocket = sock; // 超时 reject 时 catch 也能 destroy 它，避免泄漏/迟到 error
-      sock.once('secureConnect', () => { clearTimeout(timer); resolve(sock); });
+      sock.once('secureConnect', () => { clearTimeout(timer); timings.tlsMs = Date.now() - stepStarted; resolve(sock); });
       sock.once('error', (err) => { clearTimeout(timer); reject(err); });
     });
     await connectPromise;
@@ -92,12 +122,13 @@ export async function openRelayTunnel(options: {
     // 没有监听器就会变成 Electron main 的阻塞式 Uncaught Exception 弹窗。
     ws.on('error', () => {});
 
+    const wsStepStarted = Date.now();
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        reject(proxyError('RELAY_WS_TIMEOUT', '等待 relay WebSocket 握手超时'));
+        reject(proxyErrorWithDetails('RELAY_WS_TIMEOUT', '等待 relay WebSocket 握手超时', detailsFor('WS 握手', Date.now() - wsStepStarted, remaining(), timings)));
       }, remaining());
       const cleanup = (): void => {
         clearTimeout(timer);
@@ -122,6 +153,7 @@ export async function openRelayTunnel(options: {
       ws!.once('close', onClose);
       ws!.once('unexpected-response', onUnexpected);
     });
+    timings.wsHandshakeMs = Date.now() - wsStepStarted;
 
     // 先登记 message 监听，再发 connect；connected 之后到达的任何消息都进 pending，避免丢数据。
     const pendingMessages: PendingMessage[] = [];
@@ -144,18 +176,22 @@ export async function openRelayTunnel(options: {
     ws.on('error', (err: Error) => { connectedReject?.(err); });
     ws.on('close', () => { connectedReject?.(proxyError('RELAY_CLOSED_BEFORE_CONNECTED', 'relay 在 connected 之前关闭')); });
 
+    const connectedStepStarted = Date.now();
     ws.send(JSON.stringify({ type: 'connect', host: options.host, port: options.port }));
+    // 等 connected 用独立预算：relay 侧要对目标做 DNS + TCP 建连（limits.connectTimeoutMs 默认 10s），
+    // 共享预算会被前三步挤占，跨境场景客户端先超时、relay 的错误帧来不及发出。
     const first = await Promise.race([
       connectedPromise,
-      new Promise<never>((_, reject) => setTimeout(() => reject(proxyError('RELAY_CONNECTED_TIMEOUT', '等待 relay connected 超时')), remaining())),
+      new Promise<never>((_, reject) => setTimeout(() => reject(proxyErrorWithDetails('RELAY_CONNECTED_TIMEOUT', '等待 relay connected 超时', detailsFor('等 connected 帧', Date.now() - connectedStepStarted, connectedBudgetMs, timings))), connectedBudgetMs)),
     ]);
+    timings.connectedMs = Date.now() - connectedStepStarted;
     if (first.isBinary) throw proxyError('RELAY_PROTOCOL_ERROR', 'relay 在 connected 之前发了二进制帧');
     let reply: { type?: unknown; code?: unknown; message?: unknown };
     try { reply = JSON.parse(first.data.toString('utf8')) as { type?: unknown; code?: unknown; message?: unknown }; }
     catch { throw proxyError('RELAY_PROTOCOL_ERROR', 'relay 的 connected 回复不是 JSON'); }
     if (reply.type === 'error') {
       const code = typeof reply.code === 'string' ? reply.code : 'RELAY_ERROR';
-      throw proxyError(code, typeof reply.message === 'string' ? reply.message : 'relay 返回错误');
+      throw proxyErrorWithDetails(code, typeof reply.message === 'string' ? reply.message : 'relay 返回错误', { elapsedMs: Date.now() - connectedStepStarted, budgetMs: connectedBudgetMs, step: '等 connected 帧', timings: timingsList(timings) });
     }
     if (reply.type !== 'connected') throw proxyError('RELAY_PROTOCOL_ERROR', '首条 reply 不是 connected');
 

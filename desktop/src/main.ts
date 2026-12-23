@@ -10,6 +10,7 @@ import { LocalProxyService } from './local-proxy/local-proxy';
 import { readLocalProxyEnv, readRelayColams } from './local-proxy/settings';
 import type { LocalProxyEnvSettings } from './local-proxy/settings';
 import { parseUpstreamProxy } from './local-proxy/upstream';
+import type { ProxyErrorDetails } from './local-proxy/upstream';
 import { loadConfig, saveConfig } from './store';
 import { TrafficStats } from './traffic-stats';
 import type { TrafficSnapshot } from './traffic-stats';
@@ -36,16 +37,16 @@ let localProxyEnvSettings: LocalProxyEnvSettings | null = null;
 let localProxyError: string | null = null;
 let trafficStats: TrafficStats | null = null;
 
-let lastNoticeKey = '';
-let lastNoticeAt = 0;
+const noticeTimestamps = new Map<string, number>();
+const notifiedTunnelCodes = new Set<string>();
 type NoticeKind = 'warn' | 'error' | 'success';
 
-/** 非阻塞提示：只发到 renderer 的底部 toast；相同 key 冷却期内最多一次。 */
+/** 非阻塞提示：只发到 renderer 的底部 toast；相同 key 冷却期内最多一次（按 key 独立计时）。 */
 function pushNotice(message: string, kind: NoticeKind = 'warn', key = message, cooldownMs = 15000): void {
   const now = Date.now();
-  if (key === lastNoticeKey && now - lastNoticeAt < cooldownMs) return;
-  lastNoticeKey = key;
-  lastNoticeAt = now;
+  const last = noticeTimestamps.get(key) ?? 0;
+  if (now - last < cooldownMs) return;
+  noticeTimestamps.set(key, now);
   try {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('app:notice', { message, kind });
@@ -77,9 +78,14 @@ const TUNNEL_ERROR_HINT: Record<string, string> = {
   TARGET_ERROR: '目标连接中断',
 };
 
-function notifyTunnelError(error: { code: string; host: string; port: number; protocol: 'http' | 'socks5' }): void {
+function notifyTunnelError(error: { code: string; host: string; port: number; protocol: 'http' | 'socks5'; message?: string; details?: ProxyErrorDetails }): void {
   const hint = TUNNEL_ERROR_HINT[error.code] ?? error.code;
-  pushNotice(`连接失败：${error.host}:${error.port} — ${hint}（${error.code}）`, 'warn', `tunnel:${error.code}`, 15000);
+  // 超时类错误带上各步耗时（message 已含「耗时/预算/各步明细」），方便直接定位时间花在哪。
+  const timing = error.details ? `，耗时 ${error.details.elapsedMs}ms${error.details.step ? `（${error.details.step}）` : ''}` : '';
+  console.warn(`[tunnel] ${error.code} ${error.host}:${error.port} (${error.protocol})${error.message ? ': ' + error.message : ''}`);
+  if (notifiedTunnelCodes.has(error.code)) return; // 同一错误码每次启动只 toast 一次，避免持续打扰
+  notifiedTunnelCodes.add(error.code);
+  pushNotice(`连接失败：${error.host}:${error.port} — ${hint}（${error.code}${timing}）`, 'warn', `tunnel:${error.code}`, 15000);
 }
 
 // 兜底：Electron 默认会用模态弹窗展示 main 的未捕获异常。这里改成日志 + 非阻塞 toast，防止反复弹窗。
@@ -149,6 +155,7 @@ function resolveNetworkSettings(): LocalProxyEnvSettings {
   return {
     upstream: savedUpstream ?? env.upstream ?? null,
     relay: wsUrl ? { wsUrl, token, colams: readRelayColams(process.env) } : null,
+    connectedTimeoutMs: env.connectedTimeoutMs,
   };
 }
 
@@ -175,6 +182,7 @@ function createLocalProxyService(): LocalProxyService {
     socks5Port: config.proxy.socks5Port,
     upstream: settings.upstream,
     relay: settings.relay,
+    connectedTimeoutMs: settings.connectedTimeoutMs,
     trafficObserver: (identity, direction, bytes) => trafficStats?.record(identity, direction, bytes),
     onTunnelError: notifyTunnelError,
   });
@@ -231,13 +239,19 @@ async function desktopStatus(): Promise<DesktopStatus> {
   };
 }
 
-function spawnSandboxed(spec: LaunchSpec): Promise<number> {
+function spawnSandboxed(spec: LaunchSpec): Promise<{ pid: number; stderrText: () => string }> {
   return new Promise((resolve, reject) => {
     let settled = false;
+    let stderr = '';
     const child = spawn(spec.command, spec.args, {
       env: spec.env,
       detached: true,
-      stdio: 'ignore',
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    // 捕获 sandbox-exec / App 的 stderr：EXITED_EARLY 时把真实原因（如
+    // sandbox_apply: Operation not permitted，即外层已在沙箱中无法再嵌套）带进错误信息。
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString('utf8')).slice(-4096);
     });
     child.once('error', (error) => {
       if (settled) return;
@@ -249,7 +263,7 @@ function spawnSandboxed(spec: LaunchSpec): Promise<number> {
       settled = true;
       const pid = child.pid;
       child.unref();
-      if (typeof pid === 'number') resolve(pid);
+      if (typeof pid === 'number') resolve({ pid, stderrText: () => stderr });
       else reject(new Error('sandbox-exec 启动后没有返回 PID'));
     });
   });
@@ -311,18 +325,21 @@ async function launchThroughProxy(id: string, restartIfRunning: boolean): Promis
 
   try {
     const spec = buildLaunchSpec(appInfo, config.proxy);
-    const pid = await spawnSandboxed(spec);
+    const { pid, stderrText } = await spawnSandboxed(spec);
 
     // spawn 成功不代表 App 真能跑：sandbox 不兼容或 App 自身启动失败时可能立刻退出。
     await new Promise((resolve) => setTimeout(resolve, 600));
     const afterLaunch = await listProcesses();
     if (!afterLaunch.some((entry) => entry.pid === pid)) {
+      const detail = stderrText().trim();
       return {
         ok: false,
         code: 'EXITED_EARLY',
         pid,
         appName: appInfo.name,
-        message: '该 App 启动后立即退出了，可能与 sandbox 不兼容（系统自带 App 的 App Sandbox / Chromium 内层沙箱等）。请先手动确认它能正常启动。',
+        message: detail
+          ? `该 App 启动后立即退出了：${detail}（常见原因：桌面端当前运行在受限沙箱中，无法再嵌套 sandbox-exec；或该 App 自身与 sandbox 不兼容。请从 Finder/Dock 正常启动桌面端后再试。）`
+          : '该 App 启动后立即退出了，可能与 sandbox 不兼容（系统自带 App 的 App Sandbox / Chromium 内层沙箱等）。请先手动确认它能正常启动。',
       };
     }
     return { ok: true, pid, appName: appInfo.name };

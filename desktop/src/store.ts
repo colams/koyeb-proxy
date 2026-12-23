@@ -54,11 +54,22 @@ export function loadConfig(filePath: string): StoredConfig {
   }
 }
 
-/** 0600、原子写入的配置文件（不含 token/凭据）。 */
+/**
+ * 0600 写入配置文件。优先「写 tmp → rename」的原子写；
+ * rename 失败（macOS 沙箱/扩展属性/文件锁导致的 EPERM/EXDEV 等）时回退为直接写目标文件，
+ * 并清理残留 tmp，保证保存不会因原子写机制本身而失败。
+ */
 export function saveConfig(filePath: string, config: StoredConfig): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const data = JSON.stringify(config, null, 2) + '\n';
   const tmp = `${filePath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(config, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  fs.chmodSync(tmp, 0o600);
-  fs.renameSync(tmp, filePath);
+  try {
+    fs.writeFileSync(tmp, data, { encoding: 'utf8', mode: 0o600 });
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, filePath);
+  } catch (error) {
+    // 原子写不可用时回退：直接写目标文件（丢失原子性，但保证保存成功）。
+    try { fs.writeFileSync(filePath, data, { encoding: 'utf8', mode: 0o600 }); } catch { throw error; }
+    try { fs.unlinkSync(tmp); } catch { /* tmp 可能没写成 */ }
+  }
 }

@@ -22,7 +22,7 @@ macOS Electron 桌面端。Electron main 启动时自动开启内置 local-proxy
 - **Koyeb 中继设置**界面：ws URL、`RELAY_TOKEN`（回显已保存值，默认 `koyeb-proxy-relay`）、上游代理 URL（可选）；保存并应用后自动重启 local-proxy。
 - **测试连接**按钮：对当前保存的 relay 配置做端到端探测（上游 CONNECT → TLS → WS 升级 → connect 帧 → connected），成功显示「链路正常」，失败显示精确错误码（如 `RELAY_AUTH_FAILED`、`HOST_NOT_ALLOWED`）与使用的配置快照。
 - **网络流量统计**：顶部总流量/↑ 出站/↓ 入站，下方按 App/进程看；只统计走本地代理的 TCP 载荷；持久化到 `traffic-stats.json`（0600）；有「清零」。
-- **非阻塞失败提示**：连接失败（relay 503、token/colams 不符、域名被 relay 拒绝、超时等）只显示底部 toast（相同 code 15 秒冷却），不弹模态框；`uncaughtException`/`unhandledRejection` 也只写 stderr + toast。
+- **非阻塞失败提示**：连接失败（relay 503、token/colams 不符、域名被 relay 拒绝、超时等）只显示底部 toast；**同一错误码每次应用启动只 toast 一次**（完整错误仍写 `[tunnel]` stderr 日志），不弹模态框；`uncaughtException`/`unhandledRejection` 也只写 stderr + toast。
 
 ## 当前限制
 
@@ -106,6 +106,7 @@ env -u ELECTRON_RUN_AS_NODE npm start
 - 上游：`KOYEB_UPSTREAM_PROXY` 优先，否则 `HTTPS_PROXY` / `https_proxy` / `HTTP_PROXY` / `http_proxy`。
 - 中继：`KOYEB_RELAY_WS_URL` / `RELAY_WS_URL` 非空即被视为已配置；`RELAY_TOKEN` 有默认值 `koyeb-proxy-relay`（已保存 > 环境变量 > 默认值），relay 侧设了其它 token 时才需要同步填。
 - 保存的 wsUrl/token 优先于环境变量；缺的字段回退环境变量。`RELAY_COLAMS` 只读环境变量，默认 `colams`，与 relay 侧必须一致。
+- `RELAY_CONNECTED_TIMEOUT_MS`（可选，1–120000ms，默认 15000）：等待 relay `connected` 帧的独立预算，与共享预算（上游 CONNECT + TLS + WS 握手）分开计算；relay 侧对目标 DNS+TCP 建连默认允许 10s，跨境场景调大可避免客户端先超时。
 - 这些值只在 Electron main 内存里使用，不发给 renderer。
 
 ## 下一步

@@ -10,6 +10,7 @@ import type { ClientIdentity } from './client-identity';
 import { openRelayTunnel } from './relay-tunnel';
 import type { PendingMessage, RelayConfig } from './relay-tunnel';
 import { proxyError } from './upstream';
+import type { ProxyErrorDetails } from './upstream';
 import type { UpstreamProxy } from './upstream';
 
 export interface LocalProxyOptions {
@@ -18,12 +19,15 @@ export interface LocalProxyOptions {
   upstream: UpstreamProxy | null;
   relay: RelayConfig | null;
   connectTimeoutMs?: number;
+  /** 等 relay connected 帧的独立预算（毫秒）；未设时用 openRelayTunnel 默认 15s。 */
+  connectedTimeoutMs?: number;
   /** 按连接来源 App 记账：outbound = App→目标，inbound = 目标→App。 */
   trafficObserver?: (identity: ClientIdentity | null, direction: 'inbound' | 'outbound', bytes: number) => void;
   /** 测试可注入；默认用 lsof 按 remotePort 反查本地进程。 */
   identifyClient?: (remotePort: number) => Promise<ClientIdentity | null>;
-  /** 连接目标/relay 失败时通知 main（用于非阻塞 toast，不是模态弹窗）。 */
-  onTunnelError?: (error: { code: string; host: string; port: number; protocol: 'http' | 'socks5' }) => void;
+  /** 连接目标/relay 失败时通知 main（用于非阻塞 toast，不是模态弹窗）。
+   *  message 为带耗时明细的错误文本，details 为结构化耗时详情（undefined 表示无）。 */
+  onTunnelError?: (error: { code: string; host: string; port: number; protocol: 'http' | 'socks5'; message?: string; details?: ProxyErrorDetails }) => void;
 }
 
 type Tunnel =
@@ -324,6 +328,7 @@ export class LocalProxyService {
       host,
       port,
       timeoutMs,
+      ...(this.options.connectedTimeoutMs !== undefined ? { connectedTimeoutMs: this.options.connectedTimeoutMs } : {}),
     });
     return { kind: 'relay', ws: tunnel.ws, pendingMessages: tunnel.pendingMessages };
   }
@@ -367,7 +372,7 @@ export class LocalProxyService {
       this.startBridge(clientSocket, tunnel, head, identity);
     } catch (error) {
       const code = typeof (error as NodeJS.ErrnoException).code === 'string' ? (error as NodeJS.ErrnoException).code as string : 'CONNECT_FAILED';
-      this.options.onTunnelError?.({ code, host: target.host, port: target.port, protocol: 'http' });
+      this.options.onTunnelError?.({ code, host: target.host, port: target.port, protocol: 'http', message: error instanceof Error ? error.message : undefined, details: (error as { details?: ProxyErrorDetails }).details });
       this.sendHttpError(client, code);
     }
   }
@@ -472,7 +477,7 @@ export class LocalProxyService {
         tunnel = await this.openTunnel(normalized, port);
       } catch (error) {
         const code = typeof (error as NodeJS.ErrnoException).code === 'string' ? (error as NodeJS.ErrnoException).code as string : 'CONNECT_FAILED';
-        this.options.onTunnelError?.({ code, host: normalized, port, protocol: 'socks5' });
+        this.options.onTunnelError?.({ code, host: normalized, port, protocol: 'socks5', message: error instanceof Error ? error.message : undefined, details: (error as { details?: ProxyErrorDetails }).details });
         socket.end(socksReply(socksRepForError(code)));
         return;
       }
