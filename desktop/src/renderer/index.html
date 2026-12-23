@@ -84,11 +84,11 @@
         <p id="trafficSince" class="note traffic-since">正在读取流量统计…</p>
         <table class="traffic-table">
           <thead>
-            <tr><th>App / 进程</th><th>出站</th><th>入站</th><th>总量</th></tr>
+            <tr><th>程序</th><th>出站</th><th>入站</th><th>总量</th></tr>
           </thead>
           <tbody id="trafficAppsBody"></tbody>
         </table>
-        <p id="trafficEmpty" class="empty">还没有流量。等经代理启动的 App 产生流量，这里会实时出现总量和按 App 的统计。</p>
+        <p id="trafficEmpty" class="empty">还没有流量。等经代理启动的 App 产生流量，这里会实时出现总量和按程序聚合的统计。</p>
       </section>
 
       <section class="panel">
@@ -99,7 +99,7 @@
           </div>
           <input id="searchInput" class="search" type="search" placeholder="搜索 App…" autocomplete="off" />
         </div>
-        <p class="note">「走本地代理」：注入代理环境变量；「套沙箱」勾上时再套 sandbox-exec 限制出网（需要 /usr/bin/sandbox-exec），取消勾选 = 只走代理、不套沙箱。「走 Koyeb 中继」：本地代理把非本机目标转发到 Koyeb relay。两个都关 = 普通启动（不限制网络）。</p>
+        <p class="note">「走本地代理」：注入代理环境变量；「套沙箱」默认不选中，勾上时再套 sandbox-exec 限制出网（需要 /usr/bin/sandbox-exec），取消勾选 = 只走代理、不套沙箱。「走 Koyeb 中继」：本地代理把非本机目标转发到 Koyeb relay。两个都关 = 普通启动（不限制网络）。</p>
         <div id="appList" class="app-list"></div>
         <p id="emptyApps" class="empty" hidden>没有匹配的 App。</p>
       </section>

@@ -21,7 +21,14 @@ export interface TrafficSnapshot {
   apps: TrafficAppSnapshot[];
 }
 
-interface AppRecord {
+interface StoredAppRecord {
+  name?: string;
+  outbound?: number;
+  inbound?: number;
+}
+
+interface ProgramRecord {
+  id: string;
   name: string;
   outbound: number;
   inbound: number;
@@ -31,7 +38,7 @@ interface Persisted {
   since?: string;
   updatedAt?: string;
   totals?: { outbound?: number; inbound?: number };
-  apps?: Record<string, AppRecord>;
+  apps?: Record<string, StoredAppRecord>;
 }
 
 function toTotals(outbound: number, inbound: number): TrafficTotals {
@@ -40,6 +47,13 @@ function toTotals(outbound: number, inbound: number): TrafficTotals {
 
 function nonNegative(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+/** 合并同名程序的多条记录时，优先保留规范的 app: 路径、再选较短的 id。 */
+function shouldReplaceProgramId(candidate: string, current: string): boolean {
+  if (candidate === current) return false;
+  if (candidate.startsWith('app:') !== current.startsWith('app:')) return candidate.startsWith('app:');
+  return candidate.length < current.length;
 }
 
 /**
@@ -52,7 +66,8 @@ export class TrafficStats {
   private updatedAt: string;
   private outbound = 0;
   private inbound = 0;
-  private readonly apps = new Map<string, AppRecord>();
+  /** 按程序名聚合；同一 App 的多个进程/不同 identity id 最终只占一行。 */
+  private readonly apps = new Map<string, ProgramRecord>();
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly filePath: string) {
@@ -71,11 +86,11 @@ export class TrafficStats {
       this.inbound = nonNegative(raw.totals?.inbound);
       if (raw.apps && typeof raw.apps === 'object') {
         for (const [id, record] of Object.entries(raw.apps)) {
-          this.apps.set(id, {
-            name: typeof record.name === 'string' && record.name ? record.name : id,
-            outbound: nonNegative(record.outbound),
-            inbound: nonNegative(record.inbound),
-          });
+          if (!record || typeof record !== 'object') continue;
+          const name = typeof record.name === 'string' && record.name ? record.name : id;
+          // 旧版可能把同一个 App 按多个 id 分开存（例如 node 子进程的命令行被当成
+          // App 路径）；加载时按程序名合并，已有累计不会丢。
+          this.addProgram(id, name, nonNegative(record.outbound), nonNegative(record.inbound));
         }
       }
     } catch {
@@ -91,15 +106,20 @@ export class TrafficStats {
     if (direction === 'outbound') this.outbound += size;
     else this.inbound += size;
 
-    const previous = this.apps.get(id);
-    if (previous) {
-      previous.name = name;
-      previous[direction] += size;
-    } else {
-      this.apps.set(id, { name, outbound: direction === 'outbound' ? size : 0, inbound: direction === 'inbound' ? size : 0 });
-    }
+    this.addProgram(id, name, direction === 'outbound' ? size : 0, direction === 'inbound' ? size : 0);
     this.updatedAt = new Date().toISOString();
     this.scheduleSave();
+  }
+
+  private addProgram(id: string, name: string, outbound: number, inbound: number): void {
+    const previous = this.apps.get(name);
+    if (!previous) {
+      this.apps.set(name, { id, name, outbound, inbound });
+      return;
+    }
+    previous.outbound += outbound;
+    previous.inbound += inbound;
+    if (shouldReplaceProgramId(id, previous.id)) previous.id = id;
   }
 
   snapshot(): TrafficSnapshot {
@@ -107,8 +127,8 @@ export class TrafficStats {
       since: this.since,
       updatedAt: this.updatedAt,
       totals: toTotals(this.outbound, this.inbound),
-      apps: [...this.apps.entries()]
-        .map(([id, record]) => ({ id, name: record.name, ...toTotals(record.outbound, record.inbound) }))
+      apps: [...this.apps.values()]
+        .map((record) => ({ id: record.id, name: record.name, ...toTotals(record.outbound, record.inbound) }))
         .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, 'zh-CN')),
     };
   }
@@ -142,7 +162,10 @@ export class TrafficStats {
         since: this.since,
         updatedAt: this.updatedAt,
         totals: { outbound: this.outbound, inbound: this.inbound },
-        apps: Object.fromEntries(this.apps),
+        apps: Object.fromEntries([...this.apps.values()].map((record) => [
+          record.id,
+          { name: record.name, outbound: record.outbound, inbound: record.inbound },
+        ])),
       };
       const serialized = JSON.stringify(data, null, 2) + '\n';
       try {

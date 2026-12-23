@@ -354,7 +354,7 @@ async function launchThroughProxy(id: string): Promise<LaunchResult> {
     return { ok: false, code: 'NOT_CONFIGURED', message: '这个 App 还没有配置路由开关。' };
   }
   const useProxy = routing.proxy;
-  const useSandbox = useProxy && routing.sandbox !== false;
+  const useSandbox = useProxy && routing.sandbox === true;
   if (useSandbox && !sandboxStatus().available) {
     return { ok: false, code: 'SANDBOX_UNAVAILABLE', message: '走本地代理需要 /usr/bin/sandbox-exec，当前系统找不到。' };
   }
@@ -381,7 +381,7 @@ async function launchThroughProxy(id: string): Promise<LaunchResult> {
 
   try {
     // 两个开关都关 → 普通启动（不套 sandbox、不注入代理）；「走本地代理」开 → 代理环境变量，
-    // 其中「套沙箱」勾上（默认）再用 sandbox-exec 限制出网；取消勾选 = 只走代理、不套沙箱。
+    // 「套沙箱」默认不选中 = 只走代理、不套沙箱；勾上后再用 sandbox-exec 限制出网。
     // 「走 Koyeb 中继」开关只影响 local-proxy 的转发行为，不改变 App 的启动方式。
     const spec = !useProxy
       ? buildPlainLaunchSpec(appInfo)
@@ -492,7 +492,7 @@ function registerIpc(): void {
     if (!entries.some((entry) => entry.id === data.id)) {
       return { ok: false, code: 'APP_NOT_FOUND', message: '找不到这个 App' };
     }
-    const routing: AppRouting = { proxy: data.proxy, relay: data.relay, sandbox: data.sandbox !== false };
+    const routing: AppRouting = { proxy: data.proxy, relay: data.relay, sandbox: data.sandbox === true };
     const nextConfig: StoredConfig = { ...config, appRouting: { ...config.appRouting, [data.id]: routing } };
     try {
       saveConfig(configPath, nextConfig);

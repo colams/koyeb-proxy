@@ -166,7 +166,7 @@ function renderStatus() {
 }
 
 function routingOf(appId) {
-  return state.appRouting[appId] ?? { proxy: false, relay: false, sandbox: true };
+  return state.appRouting[appId] ?? { proxy: false, relay: false, sandbox: false };
 }
 
 function routingSummary(routing) {
@@ -203,7 +203,7 @@ function renderApps() {
           <span>走 Koyeb 中继</span>
         </label>
         <label class="toggle">
-          <input type="checkbox" data-action="routing" data-field="sandbox" data-id="${esc(app.id)}" ${routing.sandbox !== false ? 'checked' : ''} />
+          <input type="checkbox" data-action="routing" data-field="sandbox" data-id="${esc(app.id)}" ${routing.sandbox === true ? 'checked' : ''} />
           <span>套沙箱</span>
         </label>
       </div>

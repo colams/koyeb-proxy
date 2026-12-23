@@ -12,8 +12,8 @@ function normalizeRouting(value: unknown): AppRouting | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as { proxy?: unknown; relay?: unknown; sandbox?: unknown };
   if (typeof raw.proxy !== 'boolean' && typeof raw.relay !== 'boolean') return null;
-  // sandbox 缺省 true：旧配置没有这个字段时保持原来的「走本地代理 = 套沙箱」行为。
-  return { proxy: raw.proxy === true, relay: raw.relay === true, sandbox: raw.sandbox !== false };
+  // sandbox 缺省 false：旧配置没有这个字段时「套沙箱」不选中（只走本地代理，不套 sandbox-exec）。
+  return { proxy: raw.proxy === true, relay: raw.relay === true, sandbox: raw.sandbox === true };
 }
 
 function normalizeAppRouting(value: unknown, legacyConfiguredApps: unknown): Record<string, AppRouting> {
@@ -27,11 +27,11 @@ function normalizeAppRouting(value: unknown, legacyConfiguredApps: unknown): Rec
     }
     return result;
   }
-  // 旧格式迁移：configuredApps 字符串数组 → 每个 App { proxy: true, relay: false }
+  // 旧格式迁移：configuredApps 字符串数组 → 每个 App { proxy: true, relay: false, sandbox: false }
   if (Array.isArray(legacyConfiguredApps)) {
     const result: Record<string, AppRouting> = {};
     for (const id of legacyConfiguredApps) {
-      if (typeof id === 'string' && id.length > 0) result[id] = { proxy: true, relay: false, sandbox: true };
+      if (typeof id === 'string' && id.length > 0) result[id] = { proxy: true, relay: false, sandbox: false };
     }
     return result;
   }

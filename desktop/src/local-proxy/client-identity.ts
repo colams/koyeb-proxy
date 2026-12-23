@@ -16,13 +16,39 @@ function run(file: string, args: string[], timeout = 1000): Promise<string> {
   });
 }
 
+/**
+ * 从 ps 的整条命令行中找出 `.app` 根路径。
+ *
+ * node/worker 子进程通常把目标 App 的 `<App>.app/Contents/...` 放在参数里，
+ * 真正的可执行文件却是 node —— 旧正则从行首一路吞到 `.app`，会把参数也算进路径，
+ * 导致同一个 App 被拆成多条流量。这里只从行首/空白/引号/`=` 后的 `/` 开始截取，
+ * 并优先选含空白最少的候选路径。
+ */
+function appRootFromCommand(command: string): string | null {
+  const marker = command.indexOf('.app/Contents/');
+  if (marker < 0) return null;
+  const appEnd = marker + '.app'.length;
+  let best: string | null = null;
+  let bestParts = Number.POSITIVE_INFINITY;
+  for (let index = 0; index < appEnd; index += 1) {
+    if (command[index] !== '/') continue;
+    if (index > 0 && !/[=\s'"]/.test(command[index - 1])) continue;
+    const candidate = command.slice(index, appEnd);
+    const parts = candidate.split(/\s+/).length;
+    if (parts < bestParts || (parts === bestParts && candidate.length < (best?.length ?? Number.POSITIVE_INFINITY))) {
+      best = candidate;
+      bestParts = parts;
+    }
+  }
+  return best;
+}
+
 function appIdentity(pid: number, command: string): ClientIdentity {
-  const match = /(?:^|[\s='"])(\S.*?\.app)\/Contents\//.exec(command.trim());
-  if (match) {
-    const appRoot = match[1].trim().replace(/^['"]|['"]$/g, '');
+  const appRoot = appRootFromCommand(command.trim());
+  if (appRoot) {
     return { id: `app:${appRoot}`, name: path.basename(appRoot, '.app'), pid };
   }
-  const firstToken = command.trim().split(/\s+/)[0] ?? '';
+  const firstToken = (command.trim().split(/\s+/)[0] ?? '').replace(/^['"]|['"]$/g, '');
   const label = path.basename(firstToken) || '未知进程';
   return { id: `proc:${label}`, name: label, pid };
 }

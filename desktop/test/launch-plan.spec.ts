@@ -82,20 +82,24 @@ describe('sandbox 启动方案', () => {
 });
 
 describe('配置与进程匹配', () => {
-  it('默认配置和非法配置都能回退到安全默认值；旧版 configuredApps 迁移为 appRouting', () => {
+  it('默认配置和非法配置都能回退到安全默认值；套沙箱默认不选中；旧版 configuredApps 迁移为 appRouting', () => {
     const saved = loadConfig('/this/path/does/not/exist.json');
     expect(saved).toEqual(defaultConfig());
     // 新格式：appRouting 直接解析
     expect(normalizeConfig({ appRouting: { '/a.app': { proxy: true, relay: true } }, proxy: { httpPort: 'bad' } })).toEqual({
-      appRouting: { '/a.app': { proxy: true, relay: true, sandbox: true } },
+      appRouting: { '/a.app': { proxy: true, relay: true, sandbox: false } },
       proxy: DEFAULT_PROXY,
       network: { relayWsUrl: '' },
     });
     // 旧格式迁移：configuredApps → { proxy: true, relay: false }
     expect(normalizeConfig({ configuredApps: ['/a.app', 1, '/a.app'], proxy: { httpPort: 'bad' } })).toEqual({
-      appRouting: { '/a.app': { proxy: true, relay: false, sandbox: true } },
+      appRouting: { '/a.app': { proxy: true, relay: false, sandbox: false } },
       proxy: DEFAULT_PROXY,
       network: { relayWsUrl: '' },
+    });
+    // sandbox 显式 true 要保留（用户主动勾选才套沙箱）
+    expect(normalizeConfig({ appRouting: { '/a.app': { proxy: true, relay: true, sandbox: true } } }).appRouting['/a.app']).toEqual({
+      proxy: true, relay: true, sandbox: true,
     });
     // sandbox 显式 false 要保留（只走代理、不套沙箱）
     expect(normalizeConfig({ appRouting: { '/a.app': { proxy: true, relay: true, sandbox: false } } }).appRouting['/a.app']).toEqual({
