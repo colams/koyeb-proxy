@@ -3,7 +3,7 @@ const DEFAULT_RELAY_TOKEN = 'koyeb-proxy-relay';
 
 let state = {
   apps: [],
-  configuredApps: [],
+  appRouting: {},
   proxy: { httpPort: 7890, socks5Port: 7891 },
   sandbox: { available: false },
   localProxyListening: false,
@@ -165,51 +165,54 @@ function renderStatus() {
   $('warningBox').innerHTML = warnings.map((item) => `<p>⚠ ${esc(item)}</p>`).join('');
 }
 
-function renderConfigured() {
-  const configured = state.configuredApps
-    .map((id) => state.apps.find((app) => app.id === id))
-    .filter(Boolean);
-  $('configCount').textContent = String(configured.length);
-  $('emptyConfigured').hidden = configured.length !== 0;
-  $('configuredList').innerHTML = configured.map((app) => `
-    <article class="app-row configured">
-      <div class="badge">${esc(badgeChar(app.name))}</div>
-      <div class="app-main">
-        <h3>${esc(app.name)}</h3>
-        <p class="meta">${appMeta(app)}</p>
-      </div>
-      <div class="actions">
-        <button class="btn primary" type="button" data-action="launch" data-id="${esc(app.id)}">经代理启动</button>
-        <button class="btn ghost small" type="button" data-action="unconfigure" data-id="${esc(app.id)}">移除配置</button>
-      </div>
-    </article>`).join('');
+function routingOf(appId) {
+  return state.appRouting[appId] ?? { proxy: false, relay: false };
 }
 
-function renderPicker() {
+function routingSummary(routing) {
+  const parts = [];
+  if (routing.proxy) parts.push('本地代理');
+  if (routing.relay) parts.push('Koyeb 中继');
+  return parts.length ? parts.join(' + ') : '普通启动（不限制网络）';
+}
+
+function renderApps() {
   const needle = searchText.trim().toLowerCase();
-  const candidates = state.apps.filter((app) => {
-    if (state.configuredApps.includes(app.id)) return false;
+  const apps = state.apps.filter((app) => {
     if (!needle) return true;
     return app.name.toLowerCase().includes(needle) || app.bundleId.toLowerCase().includes(needle);
   });
-  $('emptyPicker').hidden = candidates.length !== 0;
-  $('pickerList').innerHTML = candidates.slice(0, 200).map((app) => `
+  $('emptyApps').hidden = apps.length !== 0;
+  $('appList').innerHTML = apps.slice(0, 300).map((app) => {
+    const routing = routingOf(app.id);
+    return `
     <article class="app-row">
       <div class="badge">${esc(badgeChar(app.name))}</div>
       <div class="app-main">
         <h3>${esc(app.name)}</h3>
-        <p class="meta">${esc(kindLabel(app.kind))} · ${esc(app.bundleId || '无 bundleId')}</p>
+        <p class="meta">${appMeta(app)}</p>
+        <p class="meta routing-summary">当前：${esc(routingSummary(routing))}</p>
+      </div>
+      <div class="routing-controls">
+        <label class="toggle">
+          <input type="checkbox" data-action="routing" data-field="proxy" data-id="${esc(app.id)}" ${routing.proxy ? 'checked' : ''} />
+          <span>走本地代理</span>
+        </label>
+        <label class="toggle">
+          <input type="checkbox" data-action="routing" data-field="relay" data-id="${esc(app.id)}" ${routing.relay ? 'checked' : ''} />
+          <span>走 Koyeb 中继</span>
+        </label>
       </div>
       <div class="actions">
-        <button class="btn ghost small" type="button" data-action="configure" data-id="${esc(app.id)}">配置走代理</button>
+        <button class="btn primary" type="button" data-action="launch" data-id="${esc(app.id)}">启动</button>
       </div>
-    </article>`).join('');
+    </article>`;
+  }).join('');
 }
 
 function render() {
   renderStatus();
-  renderConfigured();
-  renderPicker();
+  renderApps();
 }
 
 async function reload(refresh = false) {
@@ -240,7 +243,7 @@ async function handleLaunch(id) {
     }
     if (result.code === 'ALREADY_RUNNING') {
       const ok = window.confirm(
-        `「${result.appName}」正在运行。\n\n当前实例可能不是由本软件启动的，没有经过代理。要退出它并重新用沙箱启动吗？`,
+        `「${result.appName}」正在运行。\n\n当前实例可能不是由本软件按当前路由配置启动的。要退出它并重新启动吗？`,
       );
       if (ok) {
         const restart = await api.relaunchApp(id);
@@ -262,41 +265,43 @@ async function handleLaunch(id) {
   }
 }
 
-async function handleConfigure(id, enabled) {
+async function handleRouting(id, field, checked) {
   if (busy) return;
   busy = true;
+  const current = routingOf(id);
+  const next = { ...current, [field]: checked };
   try {
-    const result = await api.configureApp(id, enabled);
+    const result = await api.setAppRouting(id, next);
     if (!result.ok) {
-      showToast(result.message || '保存配置失败', 'error');
+      showToast(result.message || '保存路由配置失败', 'error');
       return;
     }
-    if (enabled) showToast('已加入「走代理的 App」。现在可以点「经代理启动」。', 'success');
-    await reload(false);
+    // 乐观更新：立即反映在界面上，不等 reload
+    state.appRouting[id] = next;
+    renderApps();
+    showToast(`「${state.apps.find((a) => a.id === id)?.name ?? id}」路由已更新：${routingSummary(next)}`, 'success');
   } catch (error) {
-    showToast(`保存配置失败：${error.message || error}`, 'error');
+    showToast(`保存路由配置失败：${error.message || error}`, 'error');
   } finally {
     busy = false;
   }
 }
 
-$('configuredList').addEventListener('click', (event) => {
-  const button = event.target.closest('button[data-action]');
+$('appList').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-action="launch"]');
   if (!button) return;
-  const id = button.dataset.id;
-  if (button.dataset.action === 'launch') void handleLaunch(id);
-  if (button.dataset.action === 'unconfigure') void handleConfigure(id, false);
+  void handleLaunch(button.dataset.id);
 });
 
-$('pickerList').addEventListener('click', (event) => {
-  const button = event.target.closest('button[data-action="configure"]');
-  if (!button) return;
-  void handleConfigure(button.dataset.id, true);
+$('appList').addEventListener('change', (event) => {
+  const input = event.target.closest('input[data-action="routing"]');
+  if (!input) return;
+  void handleRouting(input.dataset.id, input.dataset.field, input.checked);
 });
 
 $('searchInput').addEventListener('input', (event) => {
   searchText = event.target.value;
-  renderPicker();
+  renderApps();
 });
 
 $('refreshButton').addEventListener('click', () => {

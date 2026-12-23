@@ -2,10 +2,39 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { DEFAULT_PROXY } from './launch-plan';
-import type { ProxySettings, StoredConfig, StoredNetworkConfig } from './types';
+import type { AppRouting, ProxySettings, StoredConfig, StoredNetworkConfig } from './types';
 
 export function defaultConfig(): StoredConfig {
-  return { configuredApps: [], proxy: { ...DEFAULT_PROXY }, network: { relayWsUrl: '' } };
+  return { appRouting: {}, proxy: { ...DEFAULT_PROXY }, network: { relayWsUrl: '' } };
+}
+
+function normalizeRouting(value: unknown): AppRouting | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as { proxy?: unknown; relay?: unknown };
+  if (typeof raw.proxy !== 'boolean' && typeof raw.relay !== 'boolean') return null;
+  return { proxy: raw.proxy === true, relay: raw.relay === true };
+}
+
+function normalizeAppRouting(value: unknown, legacyConfiguredApps: unknown): Record<string, AppRouting> {
+  // 新格式：App id → { proxy, relay }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const result: Record<string, AppRouting> = {};
+    for (const [id, routing] of Object.entries(value as Record<string, unknown>)) {
+      if (!id) continue;
+      const normalized = normalizeRouting(routing);
+      if (normalized) result[id] = normalized;
+    }
+    return result;
+  }
+  // 旧格式迁移：configuredApps 字符串数组 → 每个 App { proxy: true, relay: false }
+  if (Array.isArray(legacyConfiguredApps)) {
+    const result: Record<string, AppRouting> = {};
+    for (const id of legacyConfiguredApps) {
+      if (typeof id === 'string' && id.length > 0) result[id] = { proxy: true, relay: false };
+    }
+    return result;
+  }
+  return {};
 }
 
 function normalizeNetwork(value: unknown): StoredNetworkConfig {
@@ -33,14 +62,11 @@ function normalizeProxy(value: unknown): ProxySettings {
   };
 }
 
-/** 容错读取配置；配置坏了也不让 Electron 启动失败。 */
+/** 容错读取配置；配置坏了也不让 Electron 启动失败。旧版 configuredApps 自动迁移为 appRouting。 */
 export function normalizeConfig(raw: unknown): StoredConfig {
-  const value = (raw ?? {}) as Partial<StoredConfig>;
-  const configured = Array.isArray(value.configuredApps)
-    ? value.configuredApps.filter((item): item is string => typeof item === 'string' && item.length > 0)
-    : [];
+  const value = (raw ?? {}) as Partial<StoredConfig> & { configuredApps?: unknown };
   return {
-    configuredApps: [...new Set(configured)],
+    appRouting: normalizeAppRouting(value.appRouting, value.configuredApps),
     proxy: normalizeProxy(value.proxy),
     network: normalizeNetwork(value.network),
   };

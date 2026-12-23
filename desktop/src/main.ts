@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { findRunningPids, listProcesses, scanInstalledApps } from './apps';
-import { buildLaunchSpec, SANDBOX_EXECUTABLE } from './launch-plan';
+import { buildLaunchSpec, buildPlainLaunchSpec, SANDBOX_EXECUTABLE } from './launch-plan';
 import type { LaunchSpec } from './launch-plan';
 import { LocalProxyService } from './local-proxy/local-proxy';
 import { readLocalProxyEnv, readRelayColams } from './local-proxy/settings';
@@ -16,7 +16,8 @@ import { TrafficStats } from './traffic-stats';
 import type { TrafficSnapshot } from './traffic-stats';
 import type {
   AppListView,
-  ConfiguredResult,
+  AppRouting,
+  AppRoutingResult,
   DesktopStatus,
   LaunchResult,
   NetworkSettingsView,
@@ -156,6 +157,7 @@ function resolveNetworkSettings(): LocalProxyEnvSettings {
     upstream: savedUpstream ?? env.upstream ?? null,
     relay: wsUrl ? { wsUrl, token, colams: readRelayColams(process.env) } : null,
     connectedTimeoutMs: env.connectedTimeoutMs,
+    relayBypassHosts: env.relayBypassHosts,
   };
 }
 
@@ -183,6 +185,7 @@ function createLocalProxyService(): LocalProxyService {
     upstream: settings.upstream,
     relay: settings.relay,
     connectedTimeoutMs: settings.connectedTimeoutMs,
+    relayBypassHosts: settings.relayBypassHosts,
     trafficObserver: (identity, direction, bytes) => trafficStats?.record(identity, direction, bytes),
     onTunnelError: notifyTunnelError,
   });
@@ -220,9 +223,13 @@ async function buildAppListView(): Promise<AppListView> {
     runningPids: findRunningPids(entry.executablePath, processes),
   }));
   const known = new Set(entries.map((entry) => entry.id));
+  const appRouting: Record<string, AppRouting> = {};
+  for (const [id, routing] of Object.entries(config.appRouting)) {
+    if (known.has(id)) appRouting[id] = routing;
+  }
   return {
     apps,
-    configuredApps: config.configuredApps.filter((id) => known.has(id)),
+    appRouting,
     proxy: config.proxy,
     sandbox: sandboxStatus(),
     localProxyListening: localProxy?.listening === true,
@@ -269,6 +276,35 @@ function spawnSandboxed(spec: LaunchSpec): Promise<{ pid: number; stderrText: ()
   });
 }
 
+/** 普通启动（两个开关都关）：直接 spawn App 可执行文件，不套 sandbox-exec。 */
+function spawnPlain(spec: LaunchSpec): Promise<{ pid: number; stderrText: () => string }> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let stderr = '';
+    const child = spawn(spec.command, spec.args, {
+      env: spec.env,
+      detached: true,
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString('utf8')).slice(-4096);
+    });
+    child.once('error', (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    });
+    child.once('spawn', () => {
+      if (settled) return;
+      settled = true;
+      const pid = child.pid;
+      child.unref();
+      if (typeof pid === 'number') resolve({ pid, stderrText: () => stderr });
+      else reject(new Error('启动后没有返回 PID'));
+    });
+  });
+}
+
 async function waitForPidsExit(pids: number[], timeoutMs = 5000): Promise<number[]> {
   let alive = pids;
   const deadline = Date.now() + timeoutMs;
@@ -288,11 +324,13 @@ async function launchThroughProxy(id: string, restartIfRunning: boolean): Promis
   if (!appInfo) {
     return { ok: false, code: 'APP_NOT_FOUND', message: '找不到这个 App，请刷新列表后重试。' };
   }
-  if (!config.configuredApps.includes(id)) {
-    return { ok: false, code: 'NOT_CONFIGURED', message: '这个 App 还没有被配置走代理。' };
+  const routing = config.appRouting[id];
+  if (!routing) {
+    return { ok: false, code: 'NOT_CONFIGURED', message: '这个 App 还没有配置路由开关。' };
   }
-  if (!sandboxStatus().available) {
-    return { ok: false, code: 'SANDBOX_UNAVAILABLE', message: '当前系统找不到可用的 /usr/bin/sandbox-exec。' };
+  const useProxy = routing.proxy;
+  if (useProxy && !sandboxStatus().available) {
+    return { ok: false, code: 'SANDBOX_UNAVAILABLE', message: '走本地代理需要 /usr/bin/sandbox-exec，当前系统找不到。' };
   }
 
   // 每次都重新看进程，避免用户刚在 Dock 里打开过的实例绕过代理。
@@ -324,8 +362,10 @@ async function launchThroughProxy(id: string, restartIfRunning: boolean): Promis
   }
 
   try {
-    const spec = buildLaunchSpec(appInfo, config.proxy);
-    const { pid, stderrText } = await spawnSandboxed(spec);
+    // 两个开关都关 → 普通启动（不套 sandbox、不注入代理）；「走本地代理」开 → sandbox-exec + 代理环境变量。
+    // 「走 Koyeb 中继」开关只影响 local-proxy 的转发行为，不改变 App 的启动方式。
+    const spec = useProxy ? buildLaunchSpec(appInfo, config.proxy) : buildPlainLaunchSpec(appInfo);
+    const { pid, stderrText } = useProxy ? await spawnSandboxed(spec) : await spawnPlain(spec);
 
     // spawn 成功不代表 App 真能跑：sandbox 不兼容或 App 自身启动失败时可能立刻退出。
     await new Promise((resolve) => setTimeout(resolve, 600));
@@ -415,26 +455,24 @@ function registerIpc(): void {
     return buildAppListView();
   });
 
-  ipcMain.handle('apps:configure', async (_event, payload: unknown): Promise<ConfiguredResult> => {
-    const data = (payload ?? {}) as { id?: unknown; enabled?: unknown };
-    if (typeof data.id !== 'string' || typeof data.enabled !== 'boolean') {
+  ipcMain.handle('apps:routing', async (_event, payload: unknown): Promise<AppRoutingResult> => {
+    const data = (payload ?? {}) as { id?: unknown; proxy?: unknown; relay?: unknown };
+    if (typeof data.id !== 'string' || typeof data.proxy !== 'boolean' || typeof data.relay !== 'boolean') {
       return { ok: false, code: 'BAD_REQUEST', message: '参数错误' };
     }
     const entries = await getAppEntries();
     if (!entries.some((entry) => entry.id === data.id)) {
       return { ok: false, code: 'APP_NOT_FOUND', message: '找不到这个 App' };
     }
-    const next = new Set(config.configuredApps);
-    if (data.enabled) next.add(data.id);
-    else next.delete(data.id);
-    const nextConfig: StoredConfig = { ...config, configuredApps: [...next] };
+    const routing: AppRouting = { proxy: data.proxy, relay: data.relay };
+    const nextConfig: StoredConfig = { ...config, appRouting: { ...config.appRouting, [data.id]: routing } };
     try {
       saveConfig(configPath, nextConfig);
     } catch (error) {
       return { ok: false, code: 'SAVE_FAILED', message: (error as Error).message };
     }
     config = nextConfig;
-    return { ok: true, configured: config.configuredApps };
+    return { ok: true, routing };
   });
 
   ipcMain.handle('apps:launch', async (_event, payload: unknown): Promise<LaunchResult> => {

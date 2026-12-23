@@ -88,7 +88,7 @@ export function connectViaUpstream(
   upstream: UpstreamProxy,
   targetHost: string,
   targetPort: number,
-  timeoutMs = 10_000,
+  timeoutMs = 20_000,
 ): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
     const targetAuthority = formatAuthority(targetHost, targetPort);

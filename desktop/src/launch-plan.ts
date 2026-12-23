@@ -72,6 +72,19 @@ export function buildLaunchSpec(
   };
 }
 
+/**
+ * 两个开关都关时的普通启动：直接 spawn App 可执行文件，不套 sandbox-exec、不注入代理。
+ * 仍删除 ELECTRON_RUN_AS_NODE，避免 Electron 类 App 被当成普通 Node 进程。
+ */
+export function buildPlainLaunchSpec(
+  app: Pick<ScannedApp, 'executablePath'>,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): LaunchSpec {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  delete env.ELECTRON_RUN_AS_NODE;
+  return { command: app.executablePath, args: [], env };
+}
+
 export function isChromiumKind(appPath: string, bundleId: string): boolean {
   if (/^(com\.google\.Chrome|org\.chromium|com\.google\.Chrome\.canary)$/i.test(bundleId)) return true;
   const frameworks = `${appPath}/Contents/Frameworks`;

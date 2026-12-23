@@ -1,5 +1,6 @@
 import type { ProxySettings } from '../types';
 import type { RelayConfig } from './relay-tunnel';
+import { parseRelayBypassHosts } from './local-proxy';
 import { parseUpstreamProxy } from './upstream';
 import type { UpstreamProxy } from './upstream';
 
@@ -8,6 +9,8 @@ export interface LocalProxyEnvSettings {
   relay: RelayConfig | null;
   /** 等 relay connected 帧的独立预算（毫秒）；来自 RELAY_CONNECTED_TIMEOUT_MS，未设时为 undefined（用默认 15s）。 */
   connectedTimeoutMs?: number;
+  /** 绕过 relay 直连的域名后缀；来自 RELAY_BYPASS_HOSTS，未设时用 DEFAULT_RELAY_BYPASS_HOSTS。 */
+  relayBypassHosts?: string[];
 }
 
 function firstNonEmpty(env: NodeJS.ProcessEnv, names: string[]): string | undefined {
@@ -39,7 +42,7 @@ export function readLocalProxyEnv(env: NodeJS.ProcessEnv = process.env): LocalPr
   const token = firstNonEmpty(env, ['RELAY_TOKEN']);
   const colams = readRelayColams(env);
   const relay: RelayConfig | null = wsUrl ? { wsUrl, token: token ?? '', colams } : null;
-  return { upstream, relay, connectedTimeoutMs: readConnectedTimeoutMs(env) };
+  return { upstream, relay, connectedTimeoutMs: readConnectedTimeoutMs(env), relayBypassHosts: parseRelayBypassHosts(env.RELAY_BYPASS_HOSTS) };
 }
 
 /** RELAY_CONNECTED_TIMEOUT_MS：1–120000 的整数毫秒；非法值抛错由调用方处理，未设返回 undefined。 */
@@ -53,6 +56,6 @@ export function readConnectedTimeoutMs(env: NodeJS.ProcessEnv = process.env): nu
 }
 
 export function localProxyOptionsFromEnv(proxy: ProxySettings, env: NodeJS.ProcessEnv = process.env) {
-  const { upstream, relay } = readLocalProxyEnv(env);
-  return { httpPort: proxy.httpPort, socks5Port: proxy.socks5Port, upstream, relay };
+  const { upstream, relay, connectedTimeoutMs, relayBypassHosts } = readLocalProxyEnv(env);
+  return { httpPort: proxy.httpPort, socks5Port: proxy.socks5Port, upstream, relay, connectedTimeoutMs, relayBypassHosts };
 }

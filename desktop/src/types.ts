@@ -23,8 +23,17 @@ export interface StoredNetworkConfig {
   upstreamProxyUrlEncrypted?: string;
 }
 
+/** 单个 App 的路由开关：是否走本地代理（注入代理环境变量 + sandbox 限制）、是否经 Koyeb 中继。 */
+export interface AppRouting {
+  /** 走本地代理（127.0.0.1:7890/7891）：注入 HTTP_PROXY/ALL_PROXY 并用 sandbox-exec 限制出网。 */
+  proxy: boolean;
+  /** 经 Koyeb 中继：本地代理把非本机目标转发到 Koyeb relay。只影响 local-proxy 行为，不改变 App 启动方式。 */
+  relay: boolean;
+}
+
 export interface StoredConfig {
-  configuredApps: string[];
+  /** App id → 路由开关。替代旧版 configuredApps 字符串数组。 */
+  appRouting: Record<string, AppRouting>;
   proxy: ProxySettings;
   network: StoredNetworkConfig;
 }
@@ -66,13 +75,6 @@ export interface DesktopStatus {
   localProxyError: string | null;
 }
 
-export interface ConfiguredResult {
-  ok: boolean;
-  code?: string;
-  message?: string;
-  configured?: string[];
-}
-
 export interface LaunchResult {
   ok: boolean;
   code?: string;
@@ -84,11 +86,20 @@ export interface LaunchResult {
 
 export interface AppListView {
   apps: ScannedApp[];
-  configuredApps: string[];
+  /** App id → 路由开关（只含已扫描到的 App）。 */
+  appRouting: Record<string, AppRouting>;
   proxy: ProxySettings;
   sandbox: SandboxStatus;
   localProxyListening: boolean;
   upstreamConfigured: boolean;
   relayConfigured: boolean;
   localProxyError: string | null;
+}
+
+/** 保存单个 App 路由开关的结果。 */
+export interface AppRoutingResult {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  routing?: AppRouting;
 }

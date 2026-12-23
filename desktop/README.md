@@ -1,15 +1,15 @@
 # desktop — 走代理的 App（macOS Electron）
 
-macOS Electron 桌面端。Electron main 启动时自动开启内置 local-proxy（`127.0.0.1:7890` HTTP CONNECT / `127.0.0.1:7891` SOCKS5），扫描本机 App，加入「走代理的 App」列表后点 **经代理启动**。
+macOS Electron 桌面端。Electron main 启动时自动开启内置 local-proxy（`127.0.0.1:7890` HTTP CONNECT / `127.0.0.1:7891` SOCKS5），扫描本机 App，在「App 路由配置」列表里给每个 App 设置开关后点 **启动**。
 
 不需要开终端，不需要管理员权限。  
 设计依据见 [桌面端应用设计文档](../docs/桌面端应用设计文档.md)；local-proxy 实际行为见 [本机代理实现文档](../docs/本机代理实现文档.md)。
 
 ## 能做什么
 
-- 扫描 `/Applications` 与 `~/Applications` 的 `.app`，显示名称、bundleId、路径、是否运行。
-- 把选中的 App 存在 `~/Library/Application Support/koyeb-proxy-desktop/config.json`（0600）的 `configuredApps` 里。
-- **经代理启动**：Electron main 用 `/usr/bin/sandbox-exec -p <策略> <App 可执行文件>` 启动，不打开 Terminal；
+- 扫描 `/Applications` 与 `~/Applications` 的 `.app`，显示名称、bundleId、路径、是否运行；所有 App 在一个「App 路由配置」列表里，每行两个开关（走本地代理 / 走 Koyeb 中继）+ 启动按钮。
+- 路由开关存在 `~/Library/Application Support/koyeb-proxy-desktop/config.json`（0600）的 `appRouting`（App id → `{ proxy, relay }`）；旧版 `configuredApps` 自动迁移为 `{ proxy: true, relay: false }`。
+- **启动**：按当前开关组合决定——「走本地代理」开：`/usr/bin/sandbox-exec -p <策略> <App 可执行文件>` 启动并注入代理环境变量；两个开关都关：普通启动（直接 spawn，不套 sandbox、不注入代理）；「走 Koyeb 中继」只影响 local-proxy 的转发行为，不改变 App 启动方式。
   - 给子进程注入 `HTTP_PROXY`/`HTTPS_PROXY`（大小写都设）、`ALL_PROXY=socks5h://127.0.0.1:7891`、`NO_PROXY`、`NODE_USE_ENV_PROXY=1`；
   - Chromium / Electron 类 App 追加 `--no-sandbox --proxy-server=http://127.0.0.1:7890 --proxy-bypass-list=localhost;127.0.0.1;::1`；
   - sandbox 策略 `(deny network-outbound)` 只放行 `localhost:*` 与系统 DNS 的 mDNSResponder unix socket；
@@ -64,16 +64,16 @@ npm start
 ~~~bash
 npm run build       # tsc + 复制 renderer
 npm run typecheck   # tsc --noEmit
-npm test            # Vitest：4 个文件、21 项
+npm test            # Vitest：4 个文件、25 项
 ~~~
 
-21 项覆盖：sandbox profile、Chromium 参数、代理环境变量、Chromium 检测、配置读写（0600 原子写入）、进程匹配、local-proxy 的 HTTP CONNECT / SOCKS5 / 直连 / 未配置 relay 的 502 / 带 Basic 认证的上游 CONNECT、只设 wsUrl 即启用 relay 的设置读取、流量统计（出站/入站/总量、按 App 归因、持久化、清零、lsof 反查），以及「relay 拒绝 WebSocket 升级时不产生未捕获 ws error」、token 保存/回读/清除的 store 持久化。「测试连接」按钮的端到端探测逻辑复用 `openRelayTunnel`，不新增测试文件。
+25 项覆盖：sandbox profile、Chromium 参数、代理环境变量、Chromium 检测、配置读写（0600 原子写入）、进程匹配、local-proxy 的 HTTP CONNECT / SOCKS5 / 直连 / 未配置 relay 的 502 / 带 Basic 认证的上游 CONNECT、只设 wsUrl 即启用 relay 的设置读取、流量统计（出站/入站/总量、按 App 归因、持久化、清零、lsof 反查），以及「relay 拒绝 WebSocket 升级时不产生未捕获 ws error」、token 保存/回读/清除的 store 持久化。「测试连接」按钮的端到端探测逻辑复用 `openRelayTunnel`，不新增测试文件。
 
 ## 手动验收
 
 1. `npm start` 打开窗口，应看到「走代理的 App」和「添加本地 App」；状态条显示 `sandbox-exec ✓ 可用`、`本地代理 7890 / 7891 ✓ 监听中`。可用 `lsof -nP -iTCP:7890 -sTCP:LISTEN` 确认是 Electron 进程在监听。
-2. 在添加列表选一个第三方 App，点「配置走代理」→ 它出现在上方清单，出现「经代理启动」。
-3. 点「经代理启动」；若已在运行会问是否退出并重启。成功显示 PID，列表变为正在运行。
+2. 在「App 路由配置」列表里给目标 App 打开「走本地代理」（需要 sandbox-exec）或「走 Koyeb 中继」开关。
+3. 点该行的「启动」；若已在运行会问是否退出并重启。成功显示 PID，列表变为正在运行。
 4. 可看到命令含 `--no-sandbox --proxy-server=http://127.0.0.1:7890`。外部目标还需要配置 relay（见下）；否则得到 502 `RELAY_NOT_CONFIGURED`。
 5. 流量统计：启动一个本机 HTTP 服务，用 `curl -x http://127.0.0.1:7890 --proxytunnel --noproxy '' http://127.0.0.1:<端口>/` 走一次，约 1 秒后「网络流量」出现 `curl` 行。
 6. sandbox 基本效果（不依赖 Electron）：

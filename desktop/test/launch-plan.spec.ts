@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { findRunningPids } from '../src/apps';
-import { buildLaunchSpec, buildSandboxProfile, DEFAULT_PROXY, isChromiumKind, proxyEnvironment } from '../src/launch-plan';
+import { buildLaunchSpec, buildPlainLaunchSpec, buildSandboxProfile, DEFAULT_PROXY, isChromiumKind, proxyEnvironment } from '../src/launch-plan';
 import { defaultConfig, loadConfig, normalizeConfig, saveConfig } from '../src/store';
 
 describe('sandbox 启动方案', () => {
@@ -43,6 +43,15 @@ describe('sandbox 启动方案', () => {
     expect(env.NODE_USE_ENV_PROXY).toBe('1');
   });
 
+  it('普通启动（两个开关都关）：直接 spawn 可执行文件，不套 sandbox-exec、不注入代理', () => {
+    const spec = buildPlainLaunchSpec({ executablePath: '/Applications/Demo.app/Contents/MacOS/Demo' }, { HOME: '/Users/demo', ELECTRON_RUN_AS_NODE: '1' });
+    expect(spec.command).toBe('/Applications/Demo.app/Contents/MacOS/Demo');
+    expect(spec.args).toEqual([]);
+    expect(spec.env.HOME).toBe('/Users/demo');
+    expect(spec.env.HTTP_PROXY).toBeUndefined();
+    expect(spec.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+  });
+
   it('通过 Frameworks 目录名或 bundleId 判断 Chromium/Electron', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'chromium-kind-'));
     try {
@@ -58,11 +67,18 @@ describe('sandbox 启动方案', () => {
 });
 
 describe('配置与进程匹配', () => {
-  it('默认配置和非法配置都能回退到安全默认值', () => {
+  it('默认配置和非法配置都能回退到安全默认值；旧版 configuredApps 迁移为 appRouting', () => {
     const saved = loadConfig('/this/path/does/not/exist.json');
     expect(saved).toEqual(defaultConfig());
+    // 新格式：appRouting 直接解析
+    expect(normalizeConfig({ appRouting: { '/a.app': { proxy: true, relay: true } }, proxy: { httpPort: 'bad' } })).toEqual({
+      appRouting: { '/a.app': { proxy: true, relay: true } },
+      proxy: DEFAULT_PROXY,
+      network: { relayWsUrl: '' },
+    });
+    // 旧格式迁移：configuredApps → { proxy: true, relay: false }
     expect(normalizeConfig({ configuredApps: ['/a.app', 1, '/a.app'], proxy: { httpPort: 'bad' } })).toEqual({
-      configuredApps: ['/a.app'],
+      appRouting: { '/a.app': { proxy: true, relay: false } },
       proxy: DEFAULT_PROXY,
       network: { relayWsUrl: '' },
     });
@@ -72,7 +88,7 @@ describe('配置与进程匹配', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'desktop-store-'));
     try {
       const file = path.join(dir, 'config.json');
-      const config = { configuredApps: ['/Applications/Demo.app'], proxy: { httpPort: 7890, socks5Port: 7891 }, network: { relayWsUrl: '' } };
+      const config = { appRouting: { '/Applications/Demo.app': { proxy: true, relay: false } }, proxy: { httpPort: 7890, socks5Port: 7891 }, network: { relayWsUrl: '' } };
       saveConfig(file, config);
       expect(loadConfig(file)).toEqual(config);
       expect(statSync(file).mode & 0o777).toBe(0o600);

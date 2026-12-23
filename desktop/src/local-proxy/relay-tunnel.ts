@@ -66,7 +66,7 @@ export async function openRelayTunnel(options: {
    *  等 connected 是 relay 侧 DNS+TCP 建连目标（跨境可到 10s），不能被前三步挤掉。 */
   connectedTimeoutMs?: number;
 }): Promise<RelayTunnel> {
-  const timeoutMs = options.timeoutMs ?? 10_000;
+  const timeoutMs = options.timeoutMs ?? 20_000;
   const deadline = Date.now() + timeoutMs;
   const remaining = (): number => Math.max(1, deadline - Date.now());
   const connectedBudgetMs = options.connectedTimeoutMs ?? 15_000;
