@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, safeStorage } from 'electron';
+import type { Tray } from 'electron';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -14,6 +15,8 @@ import type { ProxyErrorDetails } from './local-proxy/upstream';
 import { loadConfig, saveConfig } from './store';
 import { TrafficStats } from './traffic-stats';
 import type { TrafficSnapshot } from './traffic-stats';
+import { appIconPath, createTray, refreshTrayMenu } from './tray';
+import type { TrayStatus } from './tray-status';
 import type {
   AppListView,
   AppRouting,
@@ -30,6 +33,14 @@ import type {
 } from './types';
 
 /**
+ * 应用显示名固定为「PoC Tool」（窗口标题 / macOS 菜单栏应用名 / 打包后 .app 名）。
+ * 同时把 userData 固定在 koyeb-proxy-desktop：Electron 的 userData 默认随 app.name，
+ * 若放任 productName 变化会让 userData 目录漂移，导致已保存的配置"看起来丢了"。
+ */
+app.setName('PoC Tool');
+app.setPath('userData', path.join(app.getPath('appData'), 'koyeb-proxy-desktop'));
+
+/**
  * 单实例锁：客户端只允许一个实例运行。第二个实例启动时直接退出，
  * 第一个实例收到 'second-instance' 事件后把已有窗口拉到前台。
  * 同时避免两个实例同时抢占内置 local-proxy 的 7890/7891 端口（EADDRINUSE）。
@@ -39,12 +50,7 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    } else {
-      createWindow();
-    }
+    showMainWindow();
   });
 }
 
@@ -56,6 +62,8 @@ let localProxy: LocalProxyService | null = null;
 let localProxyEnvSettings: LocalProxyEnvSettings | null = null;
 let localProxyError: string | null = null;
 let trafficStats: TrafficStats | null = null;
+let tray: Tray | null = null;
+let trayRefreshTimer: ReturnType<typeof setInterval> | null = null;
 
 const noticeTimestamps = new Map<string, number>();
 const notifiedTunnelCodes = new Set<string>();
@@ -510,7 +518,8 @@ function createWindow(): void {
     height: 820,
     minWidth: 860,
     minHeight: 600,
-    title: 'Koyeb 代理桌面端',
+    title: 'PoC Tool',
+    icon: appIconPath(path.join(__dirname, 'resources')),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -523,6 +532,36 @@ function createWindow(): void {
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.on('closed', () => { if (mainWindow === win) mainWindow = null; });
   void win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+
+/** 把已有窗口拉到前台；窗口不存在（用户关闭过）则重建。 */
+function showMainWindow(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  } else {
+    createWindow();
+  }
+}
+
+/** 聚合托盘菜单要展示的运行态。 */
+function currentTrayStatus(): TrayStatus {
+  return {
+    localProxyListening: localProxy?.listening === true,
+    relayConfigured: Boolean(localProxyEnvSettings?.relay),
+    traffic: trafficStats ? trafficStats.snapshot() : null,
+  };
+}
+
+/** 创建系统托盘图标并周期刷新状态菜单（流量变化）。 */
+function setupTray(): void {
+  const resourcesDir = path.join(__dirname, 'resources');
+  tray = createTray(resourcesDir, currentTrayStatus(), showMainWindow, () => app.quit());
+  trayRefreshTimer = setInterval(() => {
+    refreshTrayMenu(tray, currentTrayStatus(), showMainWindow, () => app.quit());
+  }, 3000);
+  trayRefreshTimer.unref?.();
 }
 
 app.whenReady().then(async () => {
@@ -545,6 +584,12 @@ app.whenReady().then(async () => {
   registerIpc();
   createWindow();
 
+  // 系统托盘（任务栏/菜单栏）图标；macOS Dock 换成客户端图标。
+  setupTray();
+  if (process.platform === 'darwin' && app.dock) {
+    app.dock.setIcon(appIconPath(path.join(__dirname, 'resources')));
+  }
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -552,6 +597,9 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   trafficStats?.flush();
+  if (trayRefreshTimer) clearInterval(trayRefreshTimer);
+  tray?.destroy();
+  tray = null;
   if (localProxy) void localProxy.stop();
 });
 

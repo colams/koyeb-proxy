@@ -6,21 +6,61 @@
   "type": "commonjs",
   "main": "dist/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/copy-renderer.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/build-icons.mjs && node scripts/copy-renderer.mjs",
     "start": "npm run build && electron .",
     "start:built": "electron .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "icons": "node scripts/build-icons.mjs",
+    "package": "npm run build && electron-builder --mac",
+    "package:dir": "npm run build && electron-builder --mac --dir"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
     "@types/ws": "^8.18.2",
     "electron": "45.8.2",
+    "electron-builder": "^26.18.0",
     "typescript": "^6.0.3",
     "vite": "^8.4.5",
     "vitest": "^4.1.12"
   },
   "dependencies": {
     "ws": "^8.23.4"
+  },
+  "productName": "PoC Tool",
+  "build": {
+    "appId": "com.koyeb.poc-tool",
+    "productName": "PoC Tool",
+    "asar": true,
+    "directories": {
+      "output": "release",
+      "buildResources": "resources"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "resources/icon/kp-icon.icns",
+      "category": "public.app-category.utilities"
+    },
+    "dmg": {
+      "title": "PoC Tool ${version}"
+    },
+    "artifactName": "${productName}-${version}-${arch}.${ext}"
   }
 }

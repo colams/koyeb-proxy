@@ -3,6 +3,8 @@
 macOS Electron 桌面端。Electron main 启动时自动开启内置 local-proxy（`127.0.0.1:7890` HTTP CONNECT / `127.0.0.1:7891` SOCKS5），扫描本机 App，在「App 路由配置」列表里给每个 App 设置开关后点 **启动**。
 
 不需要开终端，不需要管理员权限。  
+
+> 打包后应用显示名与窗口标题为 **PoC Tool**（`package.json` 的 `productName`；窗口标题、macOS 菜单栏应用名、托盘 tooltip 均为 PoC Tool）。`userData` 仍固定为 `koyeb-proxy-desktop`（`main.ts` 里 `app.setPath`），避免改名导致已保存的配置/流量统计"看起来丢失"。  
 设计依据见 [桌面端应用设计文档](../docs/桌面端应用设计文档.md)；local-proxy 实际行为见 [本机代理实现文档](../docs/本机代理实现文档.md)。
 
 ## 能做什么
@@ -23,10 +25,11 @@ macOS Electron 桌面端。Electron main 启动时自动开启内置 local-proxy
 - **测试连接**按钮：对当前保存的 relay 配置做端到端探测（上游 CONNECT → TLS → WS 升级 → connect 帧 → connected），成功显示「链路正常」，失败显示精确错误码（如 `RELAY_AUTH_FAILED`、`HOST_NOT_ALLOWED`）与使用的配置快照。
 - **网络流量统计**：顶部总流量/↑ 出站/↓ 入站，下方按 App/进程看；只统计走本地代理的 TCP 载荷；持久化到 `traffic-stats.json`（0600）；有「清零」。
 - **非阻塞失败提示**：连接失败（relay 503、token/colams 不符、域名被 relay 拒绝、超时等）只显示底部 toast；**同一错误码每次应用启动只 toast 一次**（完整错误仍写 `[tunnel]` stderr 日志），不弹模态框；`uncaughtException`/`unhandledRejection` 也只写 stderr + toast。
+- **系统托盘（任务栏/菜单栏）图标**：客户端图标（`resources/icon/`，`scripts/build-icons.mjs` 生成 PNG / icns / ico）同时用作窗口图标与 macOS Dock 图标；托盘图标点击显示主窗口，右键菜单展示本地代理 / Koyeb 中继 / 总流量状态并支持退出，每 3 秒刷新一次状态。
 
 ## 当前限制
 
-- 没有白名单编辑、清除已保存凭据的按钮、zshrc 编辑器、托盘、登录自启、正式打包。
+- 没有白名单编辑、清除已保存凭据的按钮、zshrc 编辑器、登录自启；打包未做代码签名/公证（ad-hoc 签名）。
 - **界面里没有 X-Relay-Colams 字段**：`RELAY_COLAMS` 只从环境变量读取，默认 `colams`，必须与 relay 侧一致。
 - **是否走 Koyeb 由客户端自己决定**：`resolveNetworkSettings()` 只要 wsUrl 非空就认为 relay 已配置。token 优先级为 已保存 > 环境变量 > 默认值 `koyeb-proxy-relay`；relay 侧设了其它 `RELAY_TOKEN` 时才需要在界面填相同值。
 - 界面显示黄色提示「本地代理已自动启动，但还没配置 Koyeb 中继」时，表示 relay 未配置，**不是** local-proxy 没启动。
@@ -68,6 +71,39 @@ npm test            # Vitest：4 个文件、27 项
 ~~~
 
 27 项覆盖：sandbox profile、Chromium 参数、代理环境变量、Chromium 检测、配置读写（0600 原子写入）、进程匹配、local-proxy 的 HTTP CONNECT / SOCKS5 / 直连 / 未配置 relay 的 502 / 带 Basic 认证的上游 CONNECT / 只设 wsUrl 即启用 relay 的设置读取 / `codebuddy.ai` 直连上游旁路（`isUpstreamDirectHost`）、流量统计（出站/入站/总量、按 App 归因、持久化、清零、lsof 反查），以及「relay 拒绝 WebSocket 升级时不产生未捕获 ws error」、token 保存/回读/清除的 store 持久化、`buildProxyOnlyLaunchSpec`（只走代理不套沙箱）、`normalizeConfig` 的 `sandbox` 默认值。「测试连接」按钮的端到端探测逻辑复用 `openRelayTunnel`，不新增测试文件。
+
+## 打包与分发
+
+`npm run package`（= `npm run build && electron-builder --mac`）会生成 arm64 的 dmg + zip 到 `desktop/release/`：
+
+- `PoC Tool-0.1.0-arm64.dmg` — 挂载后把 `PoC Tool.app` 拖到 `Applications` 即可安装（DMG 里带 Applications 快捷方式）；
+- `PoC Tool-0.1.0-arm64.zip` — 解压得到 `PoC Tool.app`；
+- `release/mac-arm64/PoC Tool.app` — 未压缩的 app 目录；
+- `*.blockmap` — 自动更新用的差分块映射（当前未接入自动更新）。
+
+`npm run package:dir` 只生成 `release/mac-arm64/PoC Tool.app`（不压 dmg/zip，快）。
+
+打包要点：`package.json` 的 `build` 字段配置了 `appId`（`com.koyeb.poc-tool`）、`productName`（`PoC Tool`）、图标（`resources/icon/kp-icon.icns`）、`files`（`dist/**/*` + `package.json`，自动带上 production 依赖 `ws`）与 `asar: true`。`productName` 同时决定窗口标题、macOS 菜单栏应用名与 `.app` 名。
+
+**本机环境的坑**：GitHub 被当前代理 403 时，electron 二进制与 electron-builder 的 dmg 工具都下载不到，要加镜像环境变量：
+
+~~~bash
+cd desktop
+ELECTRON_MIRROR="https://cdn.npmmirror.com/binaries/electron/" \
+ELECTRON_BUILDER_BINARIES_MIRROR="https://npmmirror.com/mirrors/electron-builder-binaries/" \
+npm run package
+~~~
+
+**签名**：当前没有 Developer ID 证书，electron-builder 会跳过签名（ad-hoc 签名）。本机/自用可以运行；分发到其他 Mac 会被 Gatekeeper 拦，需要在「系统设置 → 隐私与安全性」里允许，或后续配置 Developer ID + 公证。
+
+**部署（本机安装）**：当前用户不在 admin 组、`/Applications` 不可写，所以用 `~/Applications`：
+
+~~~bash
+cp -R "desktop/release/mac-arm64/PoC Tool.app" ~/Applications/
+# 或双击 DMG 后拖到 Applications
+~~~
+
+启动时注意 `ELECTRON_RUN_AS_NODE`：DSH 宿主环境会带这个变量，直接用命令行启动 Electron 会变成 Node 模式（无窗口）。用 `env -u ELECTRON_RUN_AS_NODE open ~/Applications/"PoC Tool.app"`，或从 Finder 双击。
 
 ## 手动验收
 
@@ -114,7 +150,7 @@ env -u ELECTRON_RUN_AS_NODE npm start
 1. 中继白名单管理；
 2. 清除已保存凭据 / 凭据轮换提示；
 3. zshrc helper 模式（`proxy-on`、`proxy-off`、`proxy-status`、`proxy-run`）；
-4. 托盘、登录自启、正式打包签名；
+4. 登录自启、Developer ID 签名与公证；
 5. 真实 App 兼容性和 Koyeb 端到端验收。
 
 ## 相关文档
