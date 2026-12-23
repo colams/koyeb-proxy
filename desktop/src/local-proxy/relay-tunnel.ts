@@ -61,15 +61,16 @@ export async function openRelayTunnel(options: {
   host: string;
   port: number;
   timeoutMs?: number;
-  /** 等待 relay connected 帧的独立预算（毫秒），默认 15_000。
+  /** 等待 relay connected 帧的独立预算（毫秒），默认 20_000。
    *  与 timeoutMs 的共享预算分开计算：共享预算覆盖前三步（上游 CONNECT + TLS + WS 握手），
-   *  等 connected 是 relay 侧 DNS+TCP 建连目标（跨境可到 10s），不能被前三步挤掉。 */
+   *  等 connected 是 relay 侧 DNS+TCP 建连目标（relay 侧 connectTimeoutMs 15s），
+   *  客户端预算必须 > relay 侧预算，确保 relay 的错误帧能先到而不是客户端先超时。 */
   connectedTimeoutMs?: number;
 }): Promise<RelayTunnel> {
   const timeoutMs = options.timeoutMs ?? 20_000;
   const deadline = Date.now() + timeoutMs;
   const remaining = (): number => Math.max(1, deadline - Date.now());
-  const connectedBudgetMs = options.connectedTimeoutMs ?? 15_000;
+  const connectedBudgetMs = options.connectedTimeoutMs ?? 20_000;
   const timings: RelayStepTimings = {};
 
   let relayUrl: URL;
