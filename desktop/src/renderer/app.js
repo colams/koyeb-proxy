@@ -103,7 +103,7 @@ function renderNetworkSettings(view) {
   $('relayWsUrlInput').value = view.relayWsUrl || '';
   $('relayTokenInput').placeholder = view.hasRelayToken
     ? '已有 token（不回显）· 留空保持不变，填写则替换'
-    : '填写 relay 的 RELAY_TOKEN';
+    : 'RELAY_TOKEN（可选，relay 侧设置时才需填）';
   $('upstreamProxyUrlInput').placeholder = view.upstreamConfigured
     ? `已有上游 ${view.upstreamProxyHint || ''} · 留空保持不变，填写则替换`
     : 'http://user:pass@host:port（可选）';
@@ -155,7 +155,7 @@ function renderStatus() {
       warnings.push('本地代理已自动启动，但还没找到上游代理（KOYEB_UPSTREAM_PROXY / HTTPS_PROXY / https_proxy）。连接 Koyeb 中继需要它。');
     }
     if (!state.relayConfigured) {
-      warnings.push('本地代理已自动启动，但还没配置 Koyeb 中继（RELAY_WS_URL + RELAY_TOKEN）。非本机请求会返回 502 RELAY_NOT_CONFIGURED，本机 localhost 目标可直连。');
+      warnings.push('本地代理已自动启动，但还没配置 Koyeb 中继（RELAY_WS_URL，token 可选）。非本机请求会返回 502 RELAY_NOT_CONFIGURED，本机 localhost 目标可直连。');
     }
   }
   $('warningBox').hidden = warnings.length === 0;
@@ -338,6 +338,8 @@ $('resetTrafficButton').addEventListener('click', async () => {
     showToast(`清零流量统计失败：${error.message || error}`, 'error');
   }
 });
+
+api.onNotice((notice) => showToast(notice.message || '发生错误', notice.kind || 'warn'));
 
 void reload(false);
 void refreshTraffic();

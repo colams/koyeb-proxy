@@ -35,6 +35,63 @@ let localProxyEnvSettings: LocalProxyEnvSettings | null = null;
 let localProxyError: string | null = null;
 let trafficStats: TrafficStats | null = null;
 
+let lastNoticeKey = '';
+let lastNoticeAt = 0;
+type NoticeKind = 'warn' | 'error' | 'success';
+
+/** 非阻塞提示：只发到 renderer 的底部 toast；相同 key 冷却期内最多一次。 */
+function pushNotice(message: string, kind: NoticeKind = 'warn', key = message, cooldownMs = 15000): void {
+  const now = Date.now();
+  if (key === lastNoticeKey && now - lastNoticeAt < cooldownMs) return;
+  lastNoticeKey = key;
+  lastNoticeAt = now;
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('app:notice', { message, kind });
+    }
+  } catch { /* 窗口不可用时只是不显示 toast */ }
+  console.warn(`[notice] ${message}`);
+}
+
+const TUNNEL_ERROR_HINT: Record<string, string> = {
+  RELAY_NOT_CONFIGURED: '还没有配置 Koyeb 中继',
+  UPSTREAM_NOT_CONFIGURED: '还没有可用的上游代理',
+  RELAY_AUTH_FAILED: 'Koyeb 中继鉴权失败（检查 RELAY_COLAMS；relay 设置了 RELAY_TOKEN 时还要带相同 token）',
+  RELAY_UPGRADE_REJECTED: 'Koyeb 中继拒绝了 WebSocket 升级（检查服务是否在线 / RELAY_COLAMS）',
+  RELAY_WS_TIMEOUT: '等待中继 WebSocket 握手超时',
+  RELAY_TLS_TIMEOUT: '连接中继的 TLS 握手超时',
+  RELAY_WS_CLOSED: '中继在握手阶段关闭了连接',
+  RELAY_CONNECTED_TIMEOUT: '等待中继 connected 超时',
+  RELAY_CONNECT_FAILED: '连接 Koyeb 中继失败',
+  HOST_NOT_ALLOWED: '目标域名被 Koyeb 中继拒绝（relay 设置了 RELAY_ALLOWED_HOSTS 清单且域名不在其中；IP 字面量也不允许）',
+  PORT_NOT_ALLOWED: '目标端口不在 Koyeb 白名单内',
+  PRIVATE_ADDRESS: '目标解析为私网地址，已拒绝',
+  DNS_FAILED: '目标域名解析失败',
+  CONNECT_TIMEOUT: '连接目标超时',
+  CONNECT_FAILED: '连接目标失败',
+  UPSTREAM_AUTH_FAILED: '上游代理认证失败',
+  UPSTREAM_REJECTED: '上游代理拒绝 CONNECT',
+  UPSTREAM_TIMEOUT: '上游代理 CONNECT 超时',
+  UPSTREAM_CONNECT_FAILED: '上游代理 CONNECT 失败',
+  TARGET_ERROR: '目标连接中断',
+};
+
+function notifyTunnelError(error: { code: string; host: string; port: number; protocol: 'http' | 'socks5' }): void {
+  const hint = TUNNEL_ERROR_HINT[error.code] ?? error.code;
+  pushNotice(`连接失败：${error.host}:${error.port} — ${hint}（${error.code}）`, 'warn', `tunnel:${error.code}`, 15000);
+}
+
+// 兜底：Electron 默认会用模态弹窗展示 main 的未捕获异常。这里改成日志 + 非阻塞 toast，防止反复弹窗。
+process.on('uncaughtException', (error) => {
+  process.stderr.write(`[main] uncaughtException: ${error.stack || error.message}\n`);
+  pushNotice('主进程出现意外错误，已继续运行（详情见终端日志）', 'warn', 'uncaught-exception', 30000);
+});
+process.on('unhandledRejection', (reason) => {
+  const detail = reason instanceof Error ? (reason.stack || reason.message) : String(reason);
+  process.stderr.write(`[main] unhandledRejection: ${detail}\n`);
+  pushNotice('后台发生未处理错误，已继续运行（详情见终端日志）', 'warn', 'unhandled-rejection', 30000);
+});
+
 function trafficSnapshot(): TrafficSnapshot {
   if (trafficStats) return trafficStats.snapshot();
   const now = new Date().toISOString();
@@ -75,7 +132,7 @@ function encryptSecret(plain: string): string {
   return safeStorage.encryptString(plain).toString('base64');
 }
 
-/** 保存的配置优先；缺的字段回退到环境变量。这样只改 wsUrl 也能沿用环境变量里的 token。 */
+/** 保存的配置优先；缺的字段回退到环境变量。是否走 Koyeb 由客户端决定：只填 wsUrl 即启用，token 可选。 */
 function resolveNetworkSettings(): LocalProxyEnvSettings {
   const env = readLocalProxyEnv(process.env);
   const stored = config.network;
@@ -86,7 +143,7 @@ function resolveNetworkSettings(): LocalProxyEnvSettings {
   const token = savedToken || env.relay?.token || '';
   return {
     upstream: savedUpstream ?? env.upstream ?? null,
-    relay: wsUrl && token ? { wsUrl, token, colams: readRelayColams(process.env) } : null,
+    relay: wsUrl ? { wsUrl, token, colams: readRelayColams(process.env) } : null,
   };
 }
 
@@ -95,7 +152,7 @@ function networkSettingsView(): NetworkSettingsView {
   const upstream = settings.upstream;
   return {
     relayWsUrl: settings.relay?.wsUrl ?? '',
-    hasRelayToken: Boolean(settings.relay),
+    hasRelayToken: Boolean(settings.relay?.token),
     relayConfigured: Boolean(settings.relay),
     upstreamConfigured: Boolean(upstream),
     upstreamProxyHint: upstream
@@ -112,6 +169,7 @@ function createLocalProxyService(): LocalProxyService {
     upstream: settings.upstream,
     relay: settings.relay,
     trafficObserver: (identity, direction, bytes) => trafficStats?.record(identity, direction, bytes),
+    onTunnelError: notifyTunnelError,
   });
 }
 

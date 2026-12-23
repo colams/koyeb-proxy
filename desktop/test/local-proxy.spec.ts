@@ -77,8 +77,9 @@ describe('local-proxy 核心', () => {
     expect(echo.toString()).toContain('hello local proxy');
   });
 
-  it('没有配置 relay 时，非 localhost 目标的 CONNECT 返回 502 RELAY_NOT_CONFIGURED', async () => {
-    const service = new LocalProxyService({ httpPort: 0, socks5Port: 0, upstream: null, relay: null });
+  it('没有配置 relay 时，非 localhost 目标的 CONNECT 返回 502 RELAY_NOT_CONFIGURED，并通知 onTunnelError', async () => {
+    const errors: Array<{ code: string; host: string; port: number; protocol: string }> = [];
+    const service = new LocalProxyService({ httpPort: 0, socks5Port: 0, upstream: null, relay: null, onTunnelError: (info) => errors.push(info) });
     cleanups.push(() => service.stop());
     await service.start();
     const client = net.connect({ host: '127.0.0.1', port: service.httpPort });
@@ -91,6 +92,7 @@ describe('local-proxy 核心', () => {
     const text = Buffer.concat(chunks).toString();
     expect(text).toContain('502 Bad Gateway');
     expect(text).toContain('RELAY_NOT_CONFIGURED');
+    expect(errors[0]).toMatchObject({ code: 'RELAY_NOT_CONFIGURED', host: 'www.qq.com', port: 443, protocol: 'http' });
   });
 
   it('SOCKS5：握手、CONNECT 127.0.0.1 目标并转发字节', async () => {
@@ -197,5 +199,11 @@ describe('local-proxy 核心', () => {
     expect(read.relay).toEqual({ wsUrl: 'wss://relay.test/tunnel', token: 'tok', colams: 'test-colams' });
     const defaults = readLocalProxyEnv({ RELAY_WS_URL: 'wss://relay.test/tunnel', RELAY_TOKEN: 'tok' });
     expect(defaults.relay?.colams).toBe('colams');
+  });
+
+  it('readLocalProxyEnv：只设 RELAY_WS_URL（无 token）也视为已配置，token 为空串；未设 wsUrl 则为 null', () => {
+    const read = readLocalProxyEnv({ RELAY_WS_URL: 'wss://relay.test/tunnel' });
+    expect(read.relay).toEqual({ wsUrl: 'wss://relay.test/tunnel', token: '', colams: 'colams' });
+    expect(readLocalProxyEnv({}).relay).toBeNull();
   });
 });

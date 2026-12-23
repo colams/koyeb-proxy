@@ -69,15 +69,17 @@ export async function openRelayTunnel(options: {
         servername: relayUrl.hostname,
         ALPNProtocols: ['http/1.1'],
       });
+      tlsSocket = sock; // 超时 reject 时 catch 也能 destroy 它，避免泄漏/迟到 error
       sock.once('secureConnect', () => { clearTimeout(timer); resolve(sock); });
       sock.once('error', (err) => { clearTimeout(timer); reject(err); });
     });
-    tlsSocket = await connectPromise;
+    await connectPromise;
 
     ws = new WebSocket(options.relay.wsUrl, {
       createConnection: () => tlsSocket as tls.TLSSocket,
       headers: {
-        Authorization: `Bearer ${options.relay.token}`,
+        // relay 侧未设置 RELAY_TOKEN 时不带 Authorization（只靠 X-Relay-Colams 门禁）。
+        ...(options.relay.token ? { Authorization: `Bearer ${options.relay.token}` } : {}),
         'X-Relay-Colams': options.relay.colams,
       },
       handshakeTimeout: remaining(),
@@ -85,6 +87,10 @@ export async function openRelayTunnel(options: {
       maxPayload: 32 * 1024,
       followRedirects: false,
     });
+    // 必须始终保持 error 监听器：握手失败时 cleanup() 会移除临时监听，随后 catch 里的
+    // ws.terminate()（CONNECTING 状态）会异步 emit('error', 'WebSocket was closed before...')，
+    // 没有监听器就会变成 Electron main 的阻塞式 Uncaught Exception 弹窗。
+    ws.on('error', () => {});
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -156,7 +162,7 @@ export async function openRelayTunnel(options: {
     return { ws, pendingMessages };
   } catch (error) {
     try { ws?.terminate(); } catch {}
-    try { tlsSocket?.destroy(); } catch {}
+    try { (tlsSocket as tls.TLSSocket | null)?.destroy(); } catch {}
     try { rawSocket?.destroy(); } catch {}
     if (error instanceof Error) {
       const code = (error as NodeJS.ErrnoException).code;

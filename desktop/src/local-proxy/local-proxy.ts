@@ -22,6 +22,8 @@ export interface LocalProxyOptions {
   trafficObserver?: (identity: ClientIdentity | null, direction: 'inbound' | 'outbound', bytes: number) => void;
   /** 测试可注入；默认用 lsof 按 remotePort 反查本地进程。 */
   identifyClient?: (remotePort: number) => Promise<ClientIdentity | null>;
+  /** 连接目标/relay 失败时通知 main（用于非阻塞 toast，不是模态弹窗）。 */
+  onTunnelError?: (error: { code: string; host: string; port: number; protocol: 'http' | 'socks5' }) => void;
 }
 
 type Tunnel =
@@ -324,6 +326,7 @@ export class LocalProxyService {
       this.startBridge(clientSocket, tunnel, head, identity);
     } catch (error) {
       const code = typeof (error as NodeJS.ErrnoException).code === 'string' ? (error as NodeJS.ErrnoException).code as string : 'CONNECT_FAILED';
+      this.options.onTunnelError?.({ code, host: target.host, port: target.port, protocol: 'http' });
       this.sendHttpError(client, code);
     }
   }
@@ -428,6 +431,7 @@ export class LocalProxyService {
         tunnel = await this.openTunnel(normalized, port);
       } catch (error) {
         const code = typeof (error as NodeJS.ErrnoException).code === 'string' ? (error as NodeJS.ErrnoException).code as string : 'CONNECT_FAILED';
+        this.options.onTunnelError?.({ code, host: normalized, port, protocol: 'socks5' });
         socket.end(socksReply(socksRepForError(code)));
         return;
       }

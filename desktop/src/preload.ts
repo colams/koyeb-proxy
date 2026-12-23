@@ -13,4 +13,7 @@ contextBridge.exposeInMainWorld('desktopApi', {
   networkView: () => ipcRenderer.invoke('network:view'),
   saveNetworkSettings: (settings: { relayWsUrl: string; relayToken: string; upstreamProxyUrl: string }) =>
     ipcRenderer.invoke('network:save', settings),
+  onNotice: (callback: (notice: { message: string; kind?: string }) => void) => {
+    ipcRenderer.on('app:notice', (_event, notice: { message: string; kind?: string }) => callback(notice));
+  },
 });
