@@ -120,6 +120,9 @@ function localProxyFlags(): { upstreamConfigured: boolean; relayConfigured: bool
   };
 }
 
+/** 桌面端默认 RELAY_TOKEN：用户没填时自动使用（与 relay 侧约定）。 */
+const DEFAULT_RELAY_TOKEN = 'koyeb-proxy-relay';
+
 function decryptSecret(encoded: string | undefined): string {
   if (!encoded) return '';
   try {
@@ -141,7 +144,8 @@ function resolveNetworkSettings(): LocalProxyEnvSettings {
   const savedUpstreamUrl = decryptSecret(stored.upstreamProxyUrlEncrypted).trim();
   const savedUpstream = parseUpstreamProxy(savedUpstreamUrl);
   const wsUrl = (stored.relayWsUrl || '').trim() || env.relay?.wsUrl || '';
-  const token = savedToken || env.relay?.token || '';
+  // token 优先级：已保存 > 环境变量 > 默认值 koyeb-proxy-relay
+  const token = savedToken || env.relay?.token || DEFAULT_RELAY_TOKEN;
   return {
     upstream: savedUpstream ?? env.upstream ?? null,
     relay: wsUrl ? { wsUrl, token, colams: readRelayColams(process.env) } : null,
@@ -154,6 +158,8 @@ function networkSettingsView(): NetworkSettingsView {
   return {
     relayWsUrl: settings.relay?.wsUrl ?? '',
     hasRelayToken: Boolean(settings.relay?.token),
+    // 回显已保存的 token 明文（用户明确要求回显，方便确认已保存）。
+    relayToken: settings.relay?.token ?? '',
     relayConfigured: Boolean(settings.relay),
     upstreamConfigured: Boolean(upstream),
     upstreamProxyHint: upstream
@@ -367,7 +373,9 @@ function registerIpc(): void {
     }
 
     const network: StoredNetworkConfig = { ...config.network, relayWsUrl: wsInput };
+    // 回显设计下输入框总有当前值：非空 = 保存/替换；空 = 用户主动清除（resolveNetworkSettings 回退到默认值）。
     if (tokenInput) network.relayTokenEncrypted = encryptSecret(tokenInput);
+    else delete network.relayTokenEncrypted;
     if (upstreamInput) network.upstreamProxyUrlEncrypted = encryptSecret(upstreamInput);
     const nextConfig: StoredConfig = { ...config, network };
     try {

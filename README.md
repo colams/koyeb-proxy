@@ -125,7 +125,7 @@ relay 环境变量（完整语义见 [relay/README.md](relay/README.md)）：
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` / `silent` |
 | `RELAY_DOCS_ENABLED` | `true` | 是否挂载 Swagger / `/api-json` / Knife4j |
 
-桌面端是否走 Koyeb 由客户端自己决定：`RELAY_WS_URL` 非空即启用，`RELAY_TOKEN` 可选（relay 侧设置了才需要同步填）。详见 [desktop/README.md](desktop/README.md)。
+桌面端是否走 Koyeb 由客户端自己决定：`RELAY_WS_URL` 非空即启用；`RELAY_TOKEN` 有默认值 `koyeb-proxy-relay`（已保存 > 环境变量 > 默认值），relay 侧设了其它 token 时才需要同步填。详见 [desktop/README.md](desktop/README.md)。
 
 ## 4. 安全边界
 

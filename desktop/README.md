@@ -19,7 +19,7 @@ macOS Electron 桌面端。Electron main 启动时自动开启内置 local-proxy
   - `localhost` / `*.local` / `127.*` / `::1` 直连；其它目标默认走「上游 HTTP CONNECT → TLS → Koyeb relay `/tunnel` → 目标」；
   - 未配置 relay 时，非本机请求返回 HTTP 502 `{"error":"RELAY_NOT_CONFIGURED"}`，不会偷偷直连；localhost 目标仍能直连；
   - 没有可配置的路由表/本地域名白名单（域名限制在 relay 端：未设 `RELAY_ALLOWED_HOSTS` 时默认允许所有合法域名）。
-- **Koyeb 中继设置**界面：ws URL、`RELAY_TOKEN`（可选）、上游代理 URL（可选）；保存并应用后自动重启 local-proxy。
+- **Koyeb 中继设置**界面：ws URL、`RELAY_TOKEN`（回显已保存值，默认 `koyeb-proxy-relay`）、上游代理 URL（可选）；保存并应用后自动重启 local-proxy。
 - **测试连接**按钮：对当前保存的 relay 配置做端到端探测（上游 CONNECT → TLS → WS 升级 → connect 帧 → connected），成功显示「链路正常」，失败显示精确错误码（如 `RELAY_AUTH_FAILED`、`HOST_NOT_ALLOWED`）与使用的配置快照。
 - **网络流量统计**：顶部总流量/↑ 出站/↓ 入站，下方按 App/进程看；只统计走本地代理的 TCP 载荷；持久化到 `traffic-stats.json`（0600）；有「清零」。
 - **非阻塞失败提示**：连接失败（relay 503、token/colams 不符、域名被 relay 拒绝、超时等）只显示底部 toast（相同 code 15 秒冷却），不弹模态框；`uncaughtException`/`unhandledRejection` 也只写 stderr + toast。
@@ -28,7 +28,7 @@ macOS Electron 桌面端。Electron main 启动时自动开启内置 local-proxy
 
 - 没有白名单编辑、清除已保存凭据的按钮、zshrc 编辑器、托盘、登录自启、正式打包。
 - **界面里没有 X-Relay-Colams 字段**：`RELAY_COLAMS` 只从环境变量读取，默认 `colams`，必须与 relay 侧一致。
-- **是否走 Koyeb 由客户端自己决定**：`resolveNetworkSettings()` 只要 wsUrl 非空就认为 relay 已配置。relay 侧只设 `RELAY_COLAMS` 就能运行；只有 relay 设了 `RELAY_TOKEN` 时才需要在界面填相同值，留空时请求不带 `Authorization`。
+- **是否走 Koyeb 由客户端自己决定**：`resolveNetworkSettings()` 只要 wsUrl 非空就认为 relay 已配置。token 优先级为 已保存 > 环境变量 > 默认值 `koyeb-proxy-relay`；relay 侧设了其它 `RELAY_TOKEN` 时才需要在界面填相同值。
 - 界面显示黄色提示「本地代理已自动启动，但还没配置 Koyeb 中继」时，表示 relay 未配置，**不是** local-proxy 没启动。
 - `sandbox-exec` 是已被 Apple 弃用但仍存在的工具；`--no-sandbox` 会关掉 Chromium 内层 sandbox（外层 Seatbelt 仍拒绝外部出网）。
 - Apple App Sandbox 的系统 App（如 TextEdit、Calculator）直接执行会被系统 SIGKILL，扫描不包含 `/System/Applications`；第三方 App 也可能有兼容问题。不能自动绕过的 App 只能手动配置，UI 会提示早退错误。
@@ -64,10 +64,10 @@ npm start
 ~~~bash
 npm run build       # tsc + 复制 renderer
 npm run typecheck   # tsc --noEmit
-npm test            # Vitest：4 个文件、20 项
+npm test            # Vitest：4 个文件、21 项
 ~~~
 
-20 项覆盖：sandbox profile、Chromium 参数、代理环境变量、Chromium 检测、配置读写（0600 原子写入）、进程匹配、local-proxy 的 HTTP CONNECT / SOCKS5 / 直连 / 未配置 relay 的 502 / 带 Basic 认证的上游 CONNECT、只设 wsUrl 即启用 relay 的设置读取、流量统计（出站/入站/总量、按 App 归因、持久化、清零、lsof 反查），以及「relay 拒绝 WebSocket 升级时不产生未捕获 ws error」。「测试连接」按钮的端到端探测逻辑复用 `openRelayTunnel`，不新增测试文件。
+21 项覆盖：sandbox profile、Chromium 参数、代理环境变量、Chromium 检测、配置读写（0600 原子写入）、进程匹配、local-proxy 的 HTTP CONNECT / SOCKS5 / 直连 / 未配置 relay 的 502 / 带 Basic 认证的上游 CONNECT、只设 wsUrl 即启用 relay 的设置读取、流量统计（出站/入站/总量、按 App 归因、持久化、清零、lsof 反查），以及「relay 拒绝 WebSocket 升级时不产生未捕获 ws error」、token 保存/回读/清除的 store 持久化。「测试连接」按钮的端到端探测逻辑复用 `openRelayTunnel`，不新增测试文件。
 
 ## 手动验收
 
@@ -88,7 +88,7 @@ npm test            # Vitest：4 个文件、20 项
 界面「Koyeb 中继设置」三个字段：
 
 - **Koyeb 中继地址**：`wss://colams.koyeb.app/tunnel`（域名从 Koyeb 控制台的 Service URL/Domains 复制，不要手拼）
-- **RELAY_TOKEN（可选）**：只写输入框，不回显；留空保持已有 token。只有 relay 侧设置了 `RELAY_TOKEN` 时才需要填相同值。
+- **RELAY_TOKEN**：输入框**回显已保存的 token**（方便确认已保存）；非空 = 保存/替换，清空并保存 = 清除（清除后自动使用默认值 `koyeb-proxy-relay`）。只有 relay 侧设置了其它 `RELAY_TOKEN` 时才需要填相同值。
 - **上游代理 URL（可选）**：`http://user:pass@host:port`；留空保持已有 / 环境变量值。
 
 `RELAY_COLAMS` 不在表单里，只读环境变量；默认 `colams`。点「保存并应用」后凭据用 Electron `safeStorage` 加密保存到 `config.json` 的 `network`，并自动 stop/start 内置 local-proxy。`config.json` 里没有明文 token。
@@ -104,7 +104,7 @@ env -u ELECTRON_RUN_AS_NODE npm start
 ~~~
 
 - 上游：`KOYEB_UPSTREAM_PROXY` 优先，否则 `HTTPS_PROXY` / `https_proxy` / `HTTP_PROXY` / `http_proxy`。
-- 中继：`KOYEB_RELAY_WS_URL` / `RELAY_WS_URL` 非空即被视为已配置；`RELAY_TOKEN` 可选（relay 侧设置时才需要同步填）。
+- 中继：`KOYEB_RELAY_WS_URL` / `RELAY_WS_URL` 非空即被视为已配置；`RELAY_TOKEN` 有默认值 `koyeb-proxy-relay`（已保存 > 环境变量 > 默认值），relay 侧设了其它 token 时才需要同步填。
 - 保存的 wsUrl/token 优先于环境变量；缺的字段回退环境变量。`RELAY_COLAMS` 只读环境变量，默认 `colams`，与 relay 侧必须一致。
 - 这些值只在 Electron main 内存里使用，不发给 renderer。
 

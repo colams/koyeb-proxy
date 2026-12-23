@@ -1,4 +1,5 @@
 const api = window.desktopApi;
+const DEFAULT_RELAY_TOKEN = 'koyeb-proxy-relay';
 
 let state = {
   apps: [],
@@ -101,9 +102,11 @@ async function refreshTraffic() {
 function renderNetworkSettings(view) {
   networkView = view;
   $('relayWsUrlInput').value = view.relayWsUrl || '';
+  // 回显已保存的 token（用户明确要求回显）；留空表示未配置，将使用默认值 koyeb-proxy-relay。
+  $('relayTokenInput').value = view.relayToken || '';
   $('relayTokenInput').placeholder = view.hasRelayToken
-    ? '已有 token（不回显）· 留空保持不变，填写则替换'
-    : 'RELAY_TOKEN（可选，relay 侧设置时才需填）';
+    ? '已保存（留空保持不变，填写则替换）'
+    : `未配置，将使用默认值 ${DEFAULT_RELAY_TOKEN}`;
   $('upstreamProxyUrlInput').placeholder = view.upstreamConfigured
     ? `已有上游 ${view.upstreamProxyHint || ''} · 留空保持不变，填写则替换`
     : 'http://user:pass@host:port（可选）';
@@ -316,7 +319,6 @@ $('saveNetworkButton').addEventListener('click', async () => {
       return;
     }
     if (result.settings) renderNetworkSettings(result.settings);
-    $('relayTokenInput').value = '';
     $('upstreamProxyUrlInput').value = '';
     await reload(false);
     if (result.message) showToast(result.message, 'warn');

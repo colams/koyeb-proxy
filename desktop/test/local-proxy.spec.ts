@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { LocalProxyService, isDirectHost, parseAuthority } from '../src/local-proxy/local-proxy';
 import { connectViaUpstream, parseUpstreamProxy } from '../src/local-proxy/upstream';
 import { readLocalProxyEnv } from '../src/local-proxy/settings';
+import { defaultConfig, loadConfig, saveConfig } from '../src/store';
 import { TrafficStats } from '../src/traffic-stats';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -205,5 +206,28 @@ describe('local-proxy 核心', () => {
     const read = readLocalProxyEnv({ RELAY_WS_URL: 'wss://relay.test/tunnel' });
     expect(read.relay).toEqual({ wsUrl: 'wss://relay.test/tunnel', token: '', colams: 'colams' });
     expect(readLocalProxyEnv({}).relay).toBeNull();
+  });
+
+  it('store：token 保存后可回读；清除（置空）后字段被删除', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'lp-store-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const cfgPath = path.join(dir, 'config.json');
+
+    let config = { ...defaultConfig(), network: { relayWsUrl: 'wss://relay.test/tunnel', relayTokenEncrypted: 'ENC_V1' } };
+    saveConfig(cfgPath, config);
+    expect(loadConfig(cfgPath).network.relayTokenEncrypted).toBe('ENC_V1');
+
+    // 只改 wsUrl，token 保留
+    config = loadConfig(cfgPath);
+    saveConfig(cfgPath, { ...config, network: { ...config.network, relayWsUrl: 'wss://new.test/tunnel' } });
+    expect(loadConfig(cfgPath).network.relayTokenEncrypted).toBe('ENC_V1');
+
+    // 清除 token（模拟用户清空输入框后保存）
+    config = loadConfig(cfgPath);
+    const cleared = { ...config, network: { ...config.network } };
+    delete cleared.network.relayTokenEncrypted;
+    saveConfig(cfgPath, cleared);
+    expect(loadConfig(cfgPath).network.relayTokenEncrypted).toBeUndefined();
+    expect(loadConfig(cfgPath).network.relayWsUrl).toBe('wss://new.test/tunnel');
   });
 });

@@ -32,6 +32,8 @@ export interface StoredConfig {
 export interface NetworkSettingsView {
   relayWsUrl: string;
   hasRelayToken: boolean;
+  /** 回显已保存的 token 明文（用户明确要求回显；界面会展示在屏幕上）。 */
+  relayToken: string;
   relayConfigured: boolean;
   upstreamProxyHint: string | null;
   upstreamConfigured: boolean;
