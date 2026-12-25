@@ -33,7 +33,7 @@
         <div class="panel-head">
           <div>
             <h2>Koyeb 中继设置</h2>
-            <p>填写 Koyeb WebSocket 中继地址和 RELAY_TOKEN；保存后自动重启内置 local-proxy 并生效。凭据用 macOS safeStorage 加密保存在本机，界面不回显。</p>
+            <p>填写 Koyeb WebSocket 中继地址和 RELAY_TOKEN；保存后自动重启内置 local-proxy 并生效。token 与上游代理以明文保存在本机 config.json（本地个人工具，不再加密）。</p>
           </div>
         </div>
         <div class="form-grid">
@@ -43,11 +43,11 @@
           </label>
           <label class="field">
             <span>RELAY_TOKEN</span>
-            <input id="relayTokenInput" type="password" autocomplete="off" placeholder="填写 relay 的 RELAY_TOKEN" />
+            <input id="relayTokenInput" type="text" autocomplete="off" placeholder="填写 relay 的 RELAY_TOKEN" />
           </label>
           <label class="field">
             <span>上游代理 URL（可选）</span>
-            <input id="upstreamProxyUrlInput" type="password" autocomplete="off" placeholder="http://user:pass@host:port" />
+            <input id="upstreamProxyUrlInput" type="text" autocomplete="off" placeholder="http://user:pass@host:port" />
           </label>
         </div>
         <div class="form-actions">
@@ -95,11 +95,11 @@
         <div class="panel-head">
           <div>
             <h2>App 路由配置</h2>
-            <p>来自 /Applications 与 ~/Applications。每个 App 可单独设置：是否走本地代理、是否经 Koyeb 中继；点「启动」按当前开关组合启动。</p>
+            <p id="appScanHint">来自 /Applications 与 ~/Applications。每个 App 可单独设置：是否走本地代理、是否经 Koyeb 中继；点「启动」按当前开关组合启动。</p>
           </div>
           <input id="searchInput" class="search" type="search" placeholder="搜索 App…" autocomplete="off" />
         </div>
-        <p class="note">「走本地代理」：注入代理环境变量；「套沙箱」默认不选中，勾上时再套 sandbox-exec 限制出网（需要 /usr/bin/sandbox-exec），取消勾选 = 只走代理、不套沙箱。「走 Koyeb 中继」：本地代理把非本机目标转发到 Koyeb relay。两个都关 = 普通启动（不限制网络）。</p>
+        <p id="appRoutingNote" class="note">「走本地代理」：注入代理环境变量；「套沙箱」默认不选中，勾上时再套 sandbox-exec 限制出网（需要 /usr/bin/sandbox-exec），取消勾选 = 只走代理、不套沙箱。「走 Koyeb 中继」：本地代理把非本机目标转发到 Koyeb relay。两个都关 = 普通启动（不限制网络）。</p>
         <div id="appList" class="app-list"></div>
         <p id="emptyApps" class="empty" hidden>没有匹配的 App。</p>
       </section>

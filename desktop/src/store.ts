@@ -42,6 +42,9 @@ function normalizeNetwork(value: unknown): StoredNetworkConfig {
   const raw = (value ?? {}) as Partial<StoredNetworkConfig>;
   return {
     relayWsUrl: typeof raw.relayWsUrl === 'string' ? raw.relayWsUrl : '',
+    ...(typeof raw.relayToken === 'string' && raw.relayToken ? { relayToken: raw.relayToken } : {}),
+    ...(typeof raw.upstreamProxyUrl === 'string' && raw.upstreamProxyUrl ? { upstreamProxyUrl: raw.upstreamProxyUrl } : {}),
+    // 旧加密字段保留，供读取迁移（新明文字段缺失时回退解密）。
     ...(typeof raw.relayTokenEncrypted === 'string' && raw.relayTokenEncrypted
       ? { relayTokenEncrypted: raw.relayTokenEncrypted }
       : {}),

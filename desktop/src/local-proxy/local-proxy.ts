@@ -279,12 +279,9 @@ export class LocalProxyService {
     if (!relay) {
       return { ok: false, code: 'RELAY_NOT_CONFIGURED', message: '尚未配置 Koyeb 中继（RELAY_WS_URL）', used: { hasToken: false } };
     }
-    if (!upstream) {
-      return { ok: false, code: 'UPSTREAM_NOT_CONFIGURED', message: '尚未配置上游代理（KOYEB_UPSTREAM_PROXY / HTTPS_PROXY 等）', used: { wsUrl: relay.wsUrl, colams: relay.colams, hasToken: Boolean(relay.token) } };
-    }
     const used: RelayTestResult['used'] = {
       wsUrl: relay.wsUrl,
-      upstream: `${upstream.host}:${upstream.port}`,
+      ...(upstream ? { upstream: `${upstream.host}:${upstream.port}` } : {}),
       colams: relay.colams,
       hasToken: Boolean(relay.token),
     };
@@ -338,7 +335,6 @@ export class LocalProxyService {
       return { kind: 'socket', socket: await connectViaUpstream(this.options.upstream, host, port, timeoutMs) };
     }
     if (!this.options.relay) throw proxyError('RELAY_NOT_CONFIGURED', '尚未配置 Koyeb relay');
-    if (!this.options.upstream) throw proxyError('UPSTREAM_NOT_CONFIGURED', '尚未配置上游代理');
     const tunnel = await openRelayTunnel({
       upstream: this.options.upstream,
       relay: this.options.relay,

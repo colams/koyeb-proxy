@@ -166,16 +166,19 @@ function decryptSecret(encoded: string | undefined): string {
   }
 }
 
-function encryptSecret(plain: string): string {
-  return safeStorage.encryptString(plain).toString('base64');
+/** 读取保存的 token/上游代理：优先新明文字段，否则回退旧加密字段（兼容已有配置）。 */
+function storedSecretPlain(plain: string | undefined, encrypted: string | undefined): string {
+  const value = (plain ?? '').trim();
+  if (value) return value;
+  return decryptSecret(encrypted).trim();
 }
 
 /** 保存的配置优先；缺的字段回退到环境变量。是否走 Koyeb 由客户端决定：只填 wsUrl 即启用，token 可选。 */
 function resolveNetworkSettings(): LocalProxyEnvSettings {
   const env = readLocalProxyEnv(process.env);
   const stored = config.network;
-  const savedToken = decryptSecret(stored.relayTokenEncrypted).trim();
-  const savedUpstreamUrl = decryptSecret(stored.upstreamProxyUrlEncrypted).trim();
+  const savedToken = storedSecretPlain(stored.relayToken, stored.relayTokenEncrypted);
+  const savedUpstreamUrl = storedSecretPlain(stored.upstreamProxyUrl, stored.upstreamProxyUrlEncrypted);
   const savedUpstream = parseUpstreamProxy(savedUpstreamUrl);
   const wsUrl = (stored.relayWsUrl || '').trim() || env.relay?.wsUrl || '';
   // token 优先级：已保存 > 环境变量 > 默认值 koyeb-proxy-relay
@@ -448,15 +451,15 @@ function registerIpc(): void {
     if (upstreamInput && !parseUpstreamProxy(upstreamInput)) {
       return { ok: false, message: '上游代理 URL 必须是 http://[user:pass@]host:port 形式' };
     }
-    if ((tokenInput || upstreamInput) && !safeStorage.isEncryptionAvailable()) {
-      return { ok: false, message: '系统密钥存储不可用，无法加密保存凭据' };
-    }
-
     const network: StoredNetworkConfig = { ...config.network, relayWsUrl: wsInput };
     // 回显设计下输入框总有当前值：非空 = 保存/替换；空 = 用户主动清除（resolveNetworkSettings 回退到默认值）。
-    if (tokenInput) network.relayTokenEncrypted = encryptSecret(tokenInput);
-    else delete network.relayTokenEncrypted;
-    if (upstreamInput) network.upstreamProxyUrlEncrypted = encryptSecret(upstreamInput);
+    // token 与上游代理不再用 safeStorage 加密：本地个人工具直接明文保存；同时删除旧加密字段避免歧义。
+    if (tokenInput) network.relayToken = tokenInput;
+    else delete network.relayToken;
+    if (upstreamInput) network.upstreamProxyUrl = upstreamInput;
+    else delete network.upstreamProxyUrl;
+    delete network.relayTokenEncrypted;
+    delete network.upstreamProxyUrlEncrypted;
     const nextConfig: StoredConfig = { ...config, network };
     try {
       saveConfig(configPath, nextConfig);

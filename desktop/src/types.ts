@@ -17,8 +17,13 @@ export interface ProxySettings {
 }
 
 export interface StoredNetworkConfig {
-  /** 不是秘密：Koyeb WebSocket 地址；token 只存 safeStorage 加密后的 base64。 */
+  /** 不是秘密：Koyeb WebSocket 地址。 */
   relayWsUrl: string;
+  /** 明文 RELAY_TOKEN：本地个人工具直接保存，不加密。 */
+  relayToken?: string;
+  /** 明文上游代理 URL（http://[user:pass@]host:port），不加密。 */
+  upstreamProxyUrl?: string;
+  /** 旧版 safeStorage 加密字段，仅用于读取迁移（兼容已有配置）；新写入不再使用。 */
   relayTokenEncrypted?: string;
   upstreamProxyUrlEncrypted?: string;
 }

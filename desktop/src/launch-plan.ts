@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 import type { AppKind, ProxySettings, ScannedApp } from './types';
 
@@ -114,8 +115,15 @@ export function buildPlainLaunchSpec(
   return { command: app.executablePath, args: [], env };
 }
 
+/** Windows 上 Chromium 系可执行文件名（这些认 --proxy-server 参数）。 */
+const CHROMIUM_EXE_RE = /^(chrome|msedge|brave|opera|vivaldi|chromium|electron)\.exe$/i;
+
 export function isChromiumKind(appPath: string, bundleId: string): boolean {
   if (/^(com\.google\.Chrome|org\.chromium|com\.google\.Chrome\.canary)$/i.test(bundleId)) return true;
+  // Windows：没有 Contents/Frameworks 与 bundleId，按可执行文件名判断。
+  if (process.platform === 'win32') {
+    return CHROMIUM_EXE_RE.test(path.basename(appPath));
+  }
   const frameworks = `${appPath}/Contents/Frameworks`;
   try {
     const entries = fs.readdirSync(frameworks) as string[];

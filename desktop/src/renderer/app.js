@@ -1,5 +1,6 @@
 const api = window.desktopApi;
 const DEFAULT_RELAY_TOKEN = 'koyeb-proxy-relay';
+const IS_WIN = api.platform === 'win32';
 
 let state = {
   apps: [],
@@ -202,10 +203,11 @@ function renderApps() {
           <input type="checkbox" data-action="routing" data-field="relay" data-id="${esc(app.id)}" ${routing.relay ? 'checked' : ''} />
           <span>走 Koyeb 中继</span>
         </label>
+        ${IS_WIN ? '' : `
         <label class="toggle">
           <input type="checkbox" data-action="routing" data-field="sandbox" data-id="${esc(app.id)}" ${routing.sandbox === true ? 'checked' : ''} />
           <span>套沙箱</span>
-        </label>
+        </label>`}
       </div>
       <div class="actions">
         <button class="btn primary" type="button" data-action="launch" data-id="${esc(app.id)}">启动</button>
@@ -368,6 +370,11 @@ $('resetTrafficButton').addEventListener('click', async () => {
 });
 
 api.onNotice((notice) => showToast(notice.message || '发生错误', notice.kind || 'warn'));
+
+if (IS_WIN) {
+  $('appScanHint').textContent = '来自 Windows 已安装软件（注册表 Uninstall 与开始菜单快捷方式）。每个 App 可单独设置：是否走本地代理、是否经 Koyeb 中继；点「启动」按当前开关组合启动。';
+  $('appRoutingNote').textContent = '「走本地代理」：注入代理环境变量；「走 Koyeb 中继」：本地代理把非本机目标转发到 Koyeb relay。两个都关 = 普通启动（不限制网络）。';
+}
 
 void reload(false);
 void refreshTraffic();

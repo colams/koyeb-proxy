@@ -127,7 +127,7 @@ cp -R "desktop/release/mac-arm64/PoC Tool.app" ~/Applications/
 - **RELAY_TOKEN**：输入框**回显已保存的 token**（方便确认已保存）；非空 = 保存/替换，清空并保存 = 清除（清除后自动使用默认值 `koyeb-proxy-relay`）。只有 relay 侧设置了其它 `RELAY_TOKEN` 时才需要填相同值。
 - **上游代理 URL（可选）**：`http://user:pass@host:port`；留空保持已有 / 环境变量值。
 
-`RELAY_COLAMS` 不在表单里，只读环境变量；默认 `colams`。点「保存并应用」后凭据用 Electron `safeStorage` 加密保存到 `config.json` 的 `network`，并自动 stop/start 内置 local-proxy。`config.json` 里没有明文 token。
+`RELAY_COLAMS` 不在表单里，只读环境变量；默认 `colams`。点「保存并应用」后 token 与上游代理以明文保存到 `config.json` 的 `network`（本地个人工具，不再用 safeStorage 加密），并自动 stop/start 内置 local-proxy。
 
 用环境变量配置时的缺省：
 

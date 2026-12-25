@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 // 只暴露这些窄 API；renderer 拿不到任意路径、child_process 或 Node。
 contextBridge.exposeInMainWorld('desktopApi', {
+  /** 主进程平台（darwin/win32/...）；renderer 据此显示平台相关文案。 */
+  platform: process.platform,
   listApps: (refresh = false) => ipcRenderer.invoke('apps:list', { refresh }),
   setAppRouting: (id: string, routing: { proxy: boolean; relay: boolean; sandbox?: boolean }) =>
     ipcRenderer.invoke('apps:routing', {

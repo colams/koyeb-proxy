@@ -1,3 +1,4 @@
+import * as net from 'node:net';
 import * as tls from 'node:tls';
 import type { Socket } from 'node:net';
 import { WebSocket } from 'ws';
@@ -27,6 +28,8 @@ export interface RelayTunnel {
 /** 建连各步耗时明细；超时错误会把它附进 message，方便定位时间花在哪一步。 */
 export interface RelayStepTimings {
   upstreamConnectMs?: number;
+  /** 未配置上游代理时，客户端直连 Koyeb relay 的 TCP 建连耗时。 */
+  directConnectMs?: number;
   tlsMs?: number;
   wsHandshakeMs?: number;
   connectedMs?: number;
@@ -35,6 +38,7 @@ export interface RelayStepTimings {
 function timingsList(t: RelayStepTimings): string[] {
   const parts: string[] = [];
   if (t.upstreamConnectMs !== undefined) parts.push(`上游 CONNECT ${t.upstreamConnectMs}ms`);
+  if (t.directConnectMs !== undefined) parts.push(`直连 relay ${t.directConnectMs}ms`);
   if (t.tlsMs !== undefined) parts.push(`TLS ${t.tlsMs}ms`);
   if (t.wsHandshakeMs !== undefined) parts.push(`WS 握手 ${t.wsHandshakeMs}ms`);
   if (t.connectedMs !== undefined) parts.push(`connected ${t.connectedMs}ms`);
@@ -52,11 +56,27 @@ function rawToBuffer(data: RawData): Buffer {
 }
 
 /**
- * 经过已有的上游 HTTP 代理 CONNECT 到 Koyeb relay:443，TLS，然后 WebSocket。
+ * 未配置上游代理时，客户端直连 Koyeb relay 的 TCP（本机可达场景）。
+ * 与 connectViaUpstream 对等：带超时，失败给结构化错误码。
+ */
+function connectDirectToRelay(host: string, port: number, timeoutMs: number): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect({ host, port });
+    const timer = setTimeout(() => {
+      sock.destroy();
+      reject(proxyErrorWithDetails('RELAY_CONNECT_TIMEOUT', '直连 Koyeb relay 超时', { elapsedMs: Math.max(1, timeoutMs), budgetMs: timeoutMs, step: `直连 ${host}:${port}` }));
+    }, Math.max(1, timeoutMs));
+    sock.once('connect', () => { clearTimeout(timer); resolve(sock); });
+    sock.once('error', (err) => { clearTimeout(timer); reject(proxyError('RELAY_CONNECT_FAILED', `连接 Koyeb relay 失败: ${err.message}`)); });
+  });
+}
+
+/**
+ * 到 Koyeb relay:443：配置了上游代理就经它 CONNECT，否则客户端直连；再 TLS + WebSocket。
  * token 只放在 Authorization: Bearer Header。
  */
 export async function openRelayTunnel(options: {
-  upstream: UpstreamProxy;
+  upstream: UpstreamProxy | null;
   relay: RelayConfig;
   host: string;
   port: number;
@@ -91,8 +111,13 @@ export async function openRelayTunnel(options: {
 
   try {
     const stepStarted = Date.now();
-    rawSocket = await connectViaUpstream(options.upstream, relayUrl.hostname, relayPort, remaining());
-    timings.upstreamConnectMs = Date.now() - stepStarted;
+    if (options.upstream) {
+      rawSocket = await connectViaUpstream(options.upstream, relayUrl.hostname, relayPort, remaining());
+      timings.upstreamConnectMs = Date.now() - stepStarted;
+    } else {
+      rawSocket = await connectDirectToRelay(relayUrl.hostname, relayPort, remaining());
+      timings.directConnectMs = Date.now() - stepStarted;
+    }
     const connectPromise = new Promise<tls.TLSSocket>((resolve, reject) => {
       const timer = setTimeout(() => reject(proxyErrorWithDetails('RELAY_TLS_TIMEOUT', '连接 Koyeb relay 的 TLS 握手超时', detailsFor('TLS 握手', Date.now() - stepStarted, remaining(), timings))), remaining());
       const sock = tls.connect({

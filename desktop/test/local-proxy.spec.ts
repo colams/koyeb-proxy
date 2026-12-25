@@ -280,21 +280,30 @@ describe('local-proxy 核心', () => {
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const cfgPath = path.join(dir, 'config.json');
 
-    let config = { ...defaultConfig(), network: { relayWsUrl: 'wss://relay.test/tunnel', relayTokenEncrypted: 'ENC_V1' } };
+    let config = { ...defaultConfig(), network: { relayWsUrl: 'wss://relay.test/tunnel', relayToken: 'PLAIN_V1' } };
     saveConfig(cfgPath, config);
-    expect(loadConfig(cfgPath).network.relayTokenEncrypted).toBe('ENC_V1');
+    expect(loadConfig(cfgPath).network.relayToken).toBe('PLAIN_V1');
 
     // 只改 wsUrl，token 保留
     config = loadConfig(cfgPath);
     saveConfig(cfgPath, { ...config, network: { ...config.network, relayWsUrl: 'wss://new.test/tunnel' } });
-    expect(loadConfig(cfgPath).network.relayTokenEncrypted).toBe('ENC_V1');
+    expect(loadConfig(cfgPath).network.relayToken).toBe('PLAIN_V1');
 
     // 清除 token（模拟用户清空输入框后保存）
     config = loadConfig(cfgPath);
     const cleared = { ...config, network: { ...config.network } };
-    delete cleared.network.relayTokenEncrypted;
+    delete cleared.network.relayToken;
     saveConfig(cfgPath, cleared);
-    expect(loadConfig(cfgPath).network.relayTokenEncrypted).toBeUndefined();
+    expect(loadConfig(cfgPath).network.relayToken).toBeUndefined();
     expect(loadConfig(cfgPath).network.relayWsUrl).toBe('wss://new.test/tunnel');
+  });
+
+  it('store：旧加密字段仍被保留读取（迁移兼容）', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'lp-store-migrate-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const cfgPath = path.join(dir, 'config.json');
+    const config = { ...defaultConfig(), network: { relayWsUrl: 'wss://relay.test/tunnel', relayTokenEncrypted: 'ENC_V1' } };
+    saveConfig(cfgPath, config);
+    expect(loadConfig(cfgPath).network.relayTokenEncrypted).toBe('ENC_V1');
   });
 });
