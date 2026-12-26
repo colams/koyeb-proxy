@@ -252,7 +252,11 @@ export function createTunnelHub(options: TunnelHubOptions): TunnelHub {
     let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     let isAlive = true;
-    let clientPaused = false;
+    // client → target 背压：数据入队等 target 'drain'，绝不 ws.pause()，
+    // 否则 ws 会停止读取入站控制帧（pong），导致心跳误杀健康连接（F2）。
+    let clientQueue: Buffer[] = [];
+    let clientQueuedBytes = 0;
+    let targetDrainWaiting = false;
 
     function log(level: Exclude<LogLevel, 'silent'>, event: string, extra: LogFields = {}): void {
       logger[level](event, { conn: connId, host, port, ...extra });
@@ -263,10 +267,17 @@ export function createTunnelHub(options: TunnelHubOptions): TunnelHub {
       if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
     }
 
+    function clearClientQueue(): void {
+      clientQueue = [];
+      clientQueuedBytes = 0;
+      targetDrainWaiting = false;
+    }
+
     function sendErrorAndClose(code: string, message: string, closeCode: number): void {
       if (phase === 'closing' || phase === 'closed') return;
       phase = 'closing';
       clearTimers();
+      clearClientQueue();
       if (target) { target.destroy(); target = null; }
       log('warn', 'tunnel_error', { code, message });
       try {
@@ -288,6 +299,7 @@ export function createTunnelHub(options: TunnelHubOptions): TunnelHub {
       if (phase === 'closing' || phase === 'closed') return;
       phase = 'closing';
       clearTimers();
+      clearClientQueue();
       try { ws.close(code, reason); } catch { ws.terminate(); }
       // 正常关闭也要兜底：对端迟迟不完成 close 握手时就强制断开。
       const force = setTimeout(() => ws.terminate(), 2000);
@@ -302,22 +314,50 @@ export function createTunnelHub(options: TunnelHubOptions): TunnelHub {
       if (phase === 'closed') return;
       phase = 'closed';
       clearTimers();
+      clearClientQueue();
       if (target) { target.destroy(); target = null; }
       tunnels.delete(ws);
       log('info', 'tunnel_closed', { durationMs: Date.now() - openedAt });
     }
 
+    function flushClientQueue(): void {
+      if (phase !== 'open' || !target || target.destroyed) {
+        clearClientQueue();
+        return;
+      }
+      while (clientQueue.length > 0) {
+        const next = clientQueue.shift() as Buffer;
+        clientQueuedBytes -= next.length;
+        if (!target.write(next)) {
+          if (!targetDrainWaiting) {
+            targetDrainWaiting = true;
+            target.once('drain', () => {
+              targetDrainWaiting = false;
+              flushClientQueue();
+            });
+          }
+          return;
+        }
+      }
+    }
+
     function writeToTarget(data: Buffer): void {
       if (!target || target.destroyed || phase !== 'open') return;
-      const ok = target.write(data);
-      if (!ok && !clientPaused) {
-        clientPaused = true;
-        ws.pause();
-        target.once('drain', () => {
-          clientPaused = false;
-          if (phase === 'open') ws.resume();
-        });
+      if (clientQueue.length > 0 || targetDrainWaiting) {
+        clientQueuedBytes += data.length;
+        clientQueue.push(data);
+        if (clientQueuedBytes > limits.clientQueueLimitBytes) {
+          fail('BACKPRESSURE', 'Client-to-target write queue exceeded limit', 1013);
+        }
+        return;
       }
+      if (target.write(data)) return;
+      // 目标写缓冲已满：把后续数据留在队列，等待 'drain'，不暂停整个 WebSocket。
+      targetDrainWaiting = true;
+      target.once('drain', () => {
+        targetDrainWaiting = false;
+        flushClientQueue();
+      });
     }
 
     function handleConnectMessage(data: Buffer, isBinary: boolean): void {
@@ -563,6 +603,11 @@ export function createTunnelHub(options: TunnelHubOptions): TunnelHub {
   function closeConnections(): void {
     for (const ws of tunnels) {
       try { ws.close(1001, 'server shutting down'); } catch { ws.terminate(); }
+      // 对端不配合 close 握手时最多等 2 秒，避免 server.close() 无限挂起。
+      const force = setTimeout(() => {
+        if (ws.readyState !== WebSocket.CLOSED) ws.terminate();
+      }, 2000);
+      force.unref?.();
     }
   }
 

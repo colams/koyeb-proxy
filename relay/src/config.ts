@@ -8,6 +8,8 @@ export interface RelayLimits {
   maxPayloadBytes: number;
   wsHighWaterBytes: number;
   wsLowWaterBytes: number;
+  /** client→target 的待写队列上限；超限以 BACKPRESSURE / 1013 关闭，避免无限堆积。 */
+  clientQueueLimitBytes: number;
   maxAddressesPerHost: number;
 }
 
@@ -19,6 +21,7 @@ export const LIMITS: RelayLimits = Object.freeze({
   maxPayloadBytes: 32 * 1024,
   wsHighWaterBytes: 1024 * 1024,
   wsLowWaterBytes: 256 * 1024,
+  clientQueueLimitBytes: 1024 * 1024,
   maxAddressesPerHost: 16,
 });
 

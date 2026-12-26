@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { once } from 'node:events';
+import * as net from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import request from 'supertest';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
@@ -9,6 +12,9 @@ import { AppModule } from '../src/app.module.js';
 import { installColamsGate } from '../src/colams-gate.js';
 import type { RelayConfig } from '../src/config.js';
 import { setupDocumentation } from '../src/docs.js';
+import { createLogger } from '../src/logger.js';
+import { RelayService } from '../src/relay.service.js';
+import { createTunnelHub } from '../src/tunnel-hub.js';
 
 const config: RelayConfig = {
   port: 0,
@@ -150,5 +156,77 @@ describe('NestJS relay HTTP + Swagger/Knife4j', () => {
       ws.on('error', () => {});
     });
     expect(status).toBe(403);
+  });
+});
+
+describe('活动 WebSocket 下的优雅退出（F1 回归）', () => {
+  const shutdownConfig: RelayConfig = { ...config, token: '', docsEnabled: false, maxConns: 10 };
+
+  async function startApp() {
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule.forRoot(shutdownConfig)],
+    }).compile();
+    const app = moduleRef.createNestApplication({ logger: false });
+    installColamsGate(app, shutdownConfig.colams);
+    await app.listen(0, '127.0.0.1');
+    const address = app.getHttpServer().address() as AddressInfo;
+    return { app, wsUrl: `ws://127.0.0.1:${address.port}/tunnel` };
+  }
+
+  it('未发 connect 的活动 WS：app.close() 限时完成且客户端收到 1001', async () => {
+    const { app, wsUrl } = await startApp();
+    const ws = new WebSocket(wsUrl, { headers: { 'X-Relay-Colams': shutdownConfig.colams } });
+    await once(ws, 'open');
+    const closed = once(ws, 'close') as Promise<[number, Buffer]>;
+
+    const started = Date.now();
+    await Promise.race([
+      app.close(),
+      delay(2000).then(() => { throw new Error('app.close 超过 2s 仍未完成'); }),
+    ]);
+    const [code] = await Promise.race([
+      closed,
+      delay(1000).then(() => { throw new Error('客户端未收到 close 帧'); }),
+    ]);
+    expect(code).toBe(1001);
+    expect(Date.now() - started).toBeLessThan(2000);
+    ws.terminate();
+  });
+
+  it('已 connected 的隧道：app.close() 限时完成且客户端收到 1001', async () => {
+    const echo = net.createServer((socket) => { socket.on('data', (chunk) => socket.write(chunk)); });
+    await new Promise<void>((resolve) => echo.listen(0, '127.0.0.1', resolve));
+    const echoPort = (echo.address() as AddressInfo).port;
+    const { app, wsUrl } = await startApp();
+
+    // 注入本地 echo 目标，避免测试依赖外网 DNS。
+    const service = app.get(RelayService) as unknown as { hub: ReturnType<typeof createTunnelHub> };
+    service.hub = createTunnelHub({
+      config: shutdownConfig,
+      logger: createLogger('silent'),
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      connectTcp: async () => net.connect({ host: '127.0.0.1', port: echoPort }),
+    });
+
+    const ws = new WebSocket(wsUrl, { headers: { 'X-Relay-Colams': shutdownConfig.colams } });
+    await once(ws, 'open');
+    const connected = once(ws, 'message') as Promise<[Buffer]>;
+    ws.send(JSON.stringify({ type: 'connect', host: 'www.qq.com', port: 443 }));
+    expect(JSON.parse((await connected)[0].toString()).type).toBe('connected');
+
+    const closed = once(ws, 'close') as Promise<[number, Buffer]>;
+    const started = Date.now();
+    await Promise.race([
+      app.close(),
+      delay(2000).then(() => { throw new Error('app.close 超过 2s 仍未完成'); }),
+    ]);
+    const [code] = await Promise.race([
+      closed,
+      delay(1000).then(() => { throw new Error('客户端未收到 close 帧'); }),
+    ]);
+    expect(code).toBe(1001);
+    expect(Date.now() - started).toBeLessThan(2000);
+    ws.terminate();
+    await new Promise<void>((resolve) => echo.close(() => resolve()));
   });
 });

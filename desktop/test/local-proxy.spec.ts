@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as http from 'node:http';
 import * as net from 'node:net';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { WebSocket, WebSocketServer } from 'ws';
 
 import { LocalProxyService, isDirectHost, isUpstreamDirectHost, parseAuthority } from '../src/local-proxy/local-proxy';
 import { connectViaUpstream, parseUpstreamProxy } from '../src/local-proxy/upstream';
@@ -305,5 +307,53 @@ describe('local-proxy 核心', () => {
     const config = { ...defaultConfig(), network: { relayWsUrl: 'wss://relay.test/tunnel', relayTokenEncrypted: 'ENC_V1' } };
     saveConfig(cfgPath, config);
     expect(loadConfig(cfgPath).network.relayTokenEncrypted).toBe('ENC_V1');
+  });
+
+  it('F2 回归：relay→client 背压下不暂停 WS，自动 pong 仍可被 relay 收到', async () => {
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, maxPayload: 32 * 1024 });
+    await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+    cleanups.push(async () => {
+      for (const client of wss.clients) client.terminate();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    });
+    const wssPort = (wss.address() as net.AddressInfo).port;
+
+    // 模拟不读取数据的本地 App，制造 relay→client 背压。
+    let blockedApp: net.Socket | null = null;
+    const appServer = net.createServer({ pauseOnConnect: true }, (socket) => {
+      blockedApp = socket;
+      socket.on('error', () => {});
+    });
+    const appPort = await listen(appServer);
+    cleanups.push(async () => {
+      blockedApp?.destroy();
+      await new Promise<void>((resolve) => appServer.close(() => resolve()));
+    });
+    const appSide = net.connect({ host: '127.0.0.1', port: appPort });
+    await once(appSide, 'connect');
+    for (let i = 0; i < 50 && !blockedApp; i += 1) await delay(5);
+    expect(blockedApp).not.toBeNull();
+
+    const wsClient = new WebSocket(`ws://127.0.0.1:${wssPort}`);
+    await once(wsClient, 'open');
+    const wsRelaySide = [...wss.clients][0];
+
+    const service = new LocalProxyService({ httpPort: 0, socks5Port: 0, upstream: null, relay: null });
+    (service as unknown as { bridgeRelay: (...args: unknown[]) => void })
+      .bridgeRelay(appSide, wsClient, [], Buffer.alloc(0), null);
+
+    // 发送量足以触发 client.write 返回 false，但低于 WS_HIGH_WATER，不会触发 BACKPRESSURE 主动断开。
+    const frame = Buffer.alloc(32 * 1024, 0x61);
+    for (let i = 0; i < 20; i += 1) wsRelaySide.send(frame);
+    await delay(150);
+
+    const pong = once(wsRelaySide, 'pong') as Promise<unknown>;
+    wsRelaySide.ping();
+    await Promise.race([
+      pong,
+      delay(1000).then(() => { throw new Error('背压下未收到自动 pong'); }),
+    ]);
+    expect(wsClient.isPaused).toBe(false);
+    wsClient.terminate();
   });
 });

@@ -625,6 +625,78 @@ test('心跳：relay 周期发 WS ping，客户端自动 pong 后隧道仍可传
   ws.terminate();
 });
 
+test('F2 回归：持续 client→target 背压下不暂停 WS，pong 可读、心跳不误杀，drain 后继续转发', async () => {
+  const pausedSockets = new Set<net.Socket>();
+  const targetServer = net.createServer({ pauseOnConnect: true }, (socket) => {
+    pausedSockets.add(socket);
+    socket.on('error', () => {});
+  });
+  await new Promise<void>((resolve) => targetServer.listen(0, '127.0.0.1', resolve));
+  cleanups.push(async () => {
+    for (const socket of pausedSockets) socket.destroy();
+    await new Promise<void>((resolve) => targetServer.close(() => resolve()));
+  });
+  const targetPort = (targetServer.address() as AddressInfo).port;
+  const relay = await startRelay({
+    lookup: publicLookup,
+    connectTcp: async () => net.connect({ host: '127.0.0.1', port: targetPort }),
+    limits: { ...LIMITS, pingIntervalMs: 60, handshakeTimeoutMs: 1000, clientQueueLimitBytes: 8 * 1024 * 1024 },
+  });
+  const ws = await openAuthorized(relay.wsUrl);
+  const messages = createMessageQueue(ws);
+  ws.send(JSON.stringify({ type: 'connect', host: 'www.qq.com', port: 443 }));
+  await messages.next(); // connected
+
+  const hubWs = [...relay.tunnels][0];
+  let pings = 0;
+  ws.on('ping', () => { pings += 1; });
+  const frame = Buffer.alloc(LIMITS.maxPayloadBytes, 0x61);
+  for (let i = 0; i < 80; i += 1) ws.send(frame);
+
+  await waitUntil(() => pings >= 4, 1500);
+  assert.equal(hubWs.isPaused, false, '背压时不能暂停整个 WebSocket');
+  assert.equal(ws.readyState, WebSocket.OPEN, '健康连接不能被心跳误杀');
+
+  const targetSocket = [...pausedSockets][0];
+  let received = 0;
+  targetSocket.on('data', (chunk: Buffer) => { received += chunk.length; });
+  targetSocket.resume();
+  await waitUntil(() => received >= LIMITS.maxPayloadBytes, 2000);
+  ws.terminate();
+});
+
+test('F2 防护：client→target 待写队列超限时返回 BACKPRESSURE / 1013', async () => {
+  const pausedSockets = new Set<net.Socket>();
+  const targetServer = net.createServer({ pauseOnConnect: true }, (socket) => {
+    pausedSockets.add(socket);
+    socket.on('error', () => {});
+  });
+  await new Promise<void>((resolve) => targetServer.listen(0, '127.0.0.1', resolve));
+  cleanups.push(async () => {
+    for (const socket of pausedSockets) socket.destroy();
+    await new Promise<void>((resolve) => targetServer.close(() => resolve()));
+  });
+  const targetPort = (targetServer.address() as AddressInfo).port;
+  const relay = await startRelay({
+    lookup: publicLookup,
+    connectTcp: async () => net.connect({ host: '127.0.0.1', port: targetPort }),
+    limits: { ...LIMITS, pingIntervalMs: 1000, handshakeTimeoutMs: 1000, clientQueueLimitBytes: 64 * 1024 },
+  });
+  const ws = await openAuthorized(relay.wsUrl);
+  const messages = createMessageQueue(ws);
+  const closed = once(ws, 'close') as Promise<[number, Buffer]>;
+  ws.send(JSON.stringify({ type: 'connect', host: 'www.qq.com', port: 443 }));
+  await messages.next(); // connected
+
+  const frame = Buffer.alloc(LIMITS.maxPayloadBytes, 0x62);
+  for (let i = 0; i < 20; i += 1) ws.send(frame);
+  const message = await messages.next(2000);
+  assert.equal(message.isBinary, false);
+  assert.equal(JSON.parse(message.data.toString()).code, 'BACKPRESSURE');
+  const [closeCode] = await closed;
+  assert.equal(closeCode, 1013);
+});
+
 test('边界：端口 443 的允许子域和多个合法域名均按后缀规则匹配', async () => {
   const echo = await startEcho();
   const calls: Array<{ address: string; port: number; timeoutMs: number }> = [];

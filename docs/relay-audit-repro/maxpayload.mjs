@@ -9,10 +9,10 @@ const { createTunnelHub }=await import('file:///Users/user/wsp/koyeb-proxy/relay
 const { createLogger }=await import('file:///Users/user/wsp/koyeb-proxy/relay/dist/logger.js');
 const TOKEN='payload-token-0123456789abcdef01234567';
 const echo=net.createServer(s=>s.on('data',d=>s.write(d))); await new Promise(r=>echo.listen(0,'127.0.0.1',r));
-const config={port:0,token:TOKEN,allowedHosts:['qq.com'],allowedPorts:new Set([443]),maxConns:20,logLevel:'info',docsEnabled:false};
+const config={port:0,token:TOKEN,colams:'colams',allowedHosts:['qq.com'],allowedPorts:new Set([443]),maxConns:20,logLevel:'info',docsEnabled:false};
 const hub=createTunnelHub({config,logger:createLogger('warn'),lookup:async()=>[{address:'93.184.216.34',family:4}],connectTcp:async()=>net.connect({host:'127.0.0.1',port:echo.address().port})});
 const server=http.createServer((q,s)=>{s.statusCode=404;s.end();}); server.on('upgrade',(q,s,h)=>hub.handleUpgrade(q,s,h)); await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const ws=new WebSocket(`ws://127.0.0.1:${server.address().port}/tunnel`,{headers:{Authorization:`Bearer ${TOKEN}`}});
+const ws=new WebSocket(`ws://127.0.0.1:${server.address().port}/tunnel`,{headers:{'X-Relay-Colams':'colams',Authorization:`Bearer ${TOKEN}`}});
 await once(ws,'open');
 let events=[]; ws.on('message',(d,b)=>events.push('msg:'+(b?'bin':'text')+':'+d.length+':'+String(d).slice(0,150))); ws.on('close',(c,r)=>events.push('close:'+c+':'+String(r))); ws.on('error',e=>events.push('err:'+e.message));
 ws.send(JSON.stringify({type:'connect',host:'www.qq.com',port:443}));

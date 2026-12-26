@@ -408,11 +408,41 @@ export class LocalProxyService {
   }
 
   private bridgeRelay(client: net.Socket, ws: WebSocket, pending: PendingMessage[], initialData: Buffer, identity: ClientIdentity | null): void {
-    let wsPausedForClient = false;
+    // relay → client 背压：数据入队等 client 'drain'，绝不 ws.pause()，
+    // 否则 ws 停止读取控制帧（pong），relay 的心跳会误杀健康连接（F2）。
+    let clientQueue: Buffer[] = [];
+    let clientQueuedBytes = 0;
+    let clientDrainWaiting = false;
+
+    const clearClientQueue = (): void => {
+      clientQueue = [];
+      clientQueuedBytes = 0;
+      clientDrainWaiting = false;
+    };
+
+    const flushClientQueue = (): void => {
+      if (client.destroyed) { clearClientQueue(); return; }
+      while (clientQueue.length > 0) {
+        const next = clientQueue.shift() as Buffer;
+        clientQueuedBytes -= next.length;
+        if (!client.write(next)) {
+          if (!clientDrainWaiting) {
+            clientDrainWaiting = true;
+            client.once('drain', () => {
+              clientDrainWaiting = false;
+              flushClientQueue();
+            });
+          }
+          return;
+        }
+      }
+    };
+
     client.on('error', () => {});
-    ws.on('error', () => { if (!client.destroyed) client.destroy(); });
-    ws.on('close', () => { if (!client.destroyed) client.destroy(); });
+    ws.on('error', () => { clearClientQueue(); if (!client.destroyed) client.destroy(); });
+    ws.on('close', () => { clearClientQueue(); if (!client.destroyed) client.destroy(); });
     client.on('close', () => {
+      clearClientQueue();
       if (ws.readyState === WebSocket.OPEN) {
         try { ws.close(1000, 'client closed'); } catch { ws.terminate(); }
         const force = setTimeout(() => ws.terminate(), 2000);
@@ -443,11 +473,21 @@ export class LocalProxyService {
       if (client.destroyed) return;
       const payload = rawToBuffer(data);
       this.observe(identity, 'inbound', payload.length);
-      const ok = client.write(payload);
-      if (!ok && !wsPausedForClient) {
-        wsPausedForClient = true;
-        ws.pause();
-        client.once('drain', () => { wsPausedForClient = false; if (ws.readyState === WebSocket.OPEN) ws.resume(); });
+      if (clientQueue.length === 0 && !clientDrainWaiting) {
+        if (client.write(payload)) return;
+        clientDrainWaiting = true;
+        client.once('drain', () => {
+          clientDrainWaiting = false;
+          flushClientQueue();
+        });
+        return;
+      }
+      clientQueuedBytes += payload.length;
+      clientQueue.push(payload);
+      if (clientQueuedBytes > WS_HIGH_WATER) {
+        // 客户端长期不读时主动断开，避免内存无界增长；语义与 relay 的 BACKPRESSURE 一致。
+        try { ws.close(1013, 'BACKPRESSURE'); } catch { ws.terminate(); }
+        if (!client.destroyed) client.destroy();
       }
     };
 

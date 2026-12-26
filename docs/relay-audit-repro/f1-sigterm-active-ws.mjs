@@ -12,7 +12,7 @@ const child=spawn(process.execPath,['dist/main.js'],{cwd:RELAY,env:{...process.e
 let out='',err=''; child.stdout.on('data',d=>out+=d); child.stderr.on('data',d=>err+=d);
 let t0=Date.now(); child.on('close',(c,sig)=>console.log('child close at',Date.now()-t0,'code',c,'sig',sig)); child.on('exit',(c,sig)=>console.log('child exit at',Date.now()-t0,'code',c,'sig',sig));
 for(let i=0;i<100;i++){try{const r=await fetch(`http://127.0.0.1:${port}/healthz`); if(r.ok) break;}catch{} await delay(100);}
-const ws=new WebSocket(`ws://127.0.0.1:${port}/tunnel`,{headers:{Authorization:`Bearer ${TOKEN}`}});
+const ws=new WebSocket(`ws://127.0.0.1:${port}/tunnel`,{headers:{'X-Relay-Colams':'colams',Authorization:`Bearer ${TOKEN}`}});
 await once(ws,'open'); console.log('ws open');
 ws.on('close',(code,reason)=>console.log('ws close at',Date.now()-t0,'code',code,'reason',String(reason)));
 ws.on('error',e=>console.log('ws err',e.message));

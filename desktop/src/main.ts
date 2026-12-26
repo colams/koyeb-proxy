@@ -104,6 +104,7 @@ const TUNNEL_ERROR_HINT: Record<string, string> = {
   UPSTREAM_TIMEOUT: '上游代理 CONNECT 超时',
   UPSTREAM_CONNECT_FAILED: '上游代理 CONNECT 失败',
   TARGET_ERROR: '目标连接中断',
+  BACKPRESSURE: '本地写队列积压过多（目标或客户端读取过慢），已断开',
 };
 
 function notifyTunnelError(error: { code: string; host: string; port: number; protocol: 'http' | 'socks5'; message?: string; details?: ProxyErrorDetails }): void {
