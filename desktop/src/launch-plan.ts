@@ -120,10 +120,9 @@ const CHROMIUM_EXE_RE = /^(chrome|msedge|brave|opera|vivaldi|chromium|electron)\
 
 export function isChromiumKind(appPath: string, bundleId: string): boolean {
   if (/^(com\.google\.Chrome|org\.chromium|com\.google\.Chrome\.canary)$/i.test(bundleId)) return true;
-  // Windows：没有 Contents/Frameworks 与 bundleId，按可执行文件名判断。
-  if (process.platform === 'win32') {
-    return CHROMIUM_EXE_RE.test(path.basename(appPath));
-  }
+  // Windows exe 没有 Contents/Frameworks 与 bundleId，按可执行文件名判断。
+  // 不按 process.platform 分支：Windows 扫描结果在 macOS 上做单测时也应一致。
+  if (CHROMIUM_EXE_RE.test(path.basename(appPath))) return true;
   const frameworks = `${appPath}/Contents/Frameworks`;
   try {
     const entries = fs.readdirSync(frameworks) as string[];
