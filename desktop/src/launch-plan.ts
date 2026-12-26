@@ -119,7 +119,10 @@ export function buildPlainLaunchSpec(
 const CHROMIUM_EXE_RE = /^(chrome|msedge|brave|opera|vivaldi|chromium|electron)\.exe$/i;
 
 export function isChromiumKind(appPath: string, bundleId: string): boolean {
-  if (/^(com\.google\.Chrome|org\.chromium|com\.google\.Chrome\.canary)$/i.test(bundleId)) return true;
+  if (
+    /^(com\.google\.Chrome|org\.chromium|com\.google\.Chrome\.canary)$/i.test(bundleId) ||
+    /^com\.microsoft\.edgemac(\.|$)/i.test(bundleId)
+  ) return true;
   // Windows exe 没有 Contents/Frameworks 与 bundleId，按可执行文件名判断。
   // 不按 process.platform 分支：Windows 扫描结果在 macOS 上做单测时也应一致。
   if (CHROMIUM_EXE_RE.test(path.basename(appPath))) return true;
@@ -129,7 +132,8 @@ export function isChromiumKind(appPath: string, bundleId: string): boolean {
     return entries.some((name) =>
       /electron framework\.framework$/i.test(name) ||
       /chrome framework\.framework$/i.test(name) ||
-      /chromium embedded framework\.framework$/i.test(name),
+      /chromium embedded framework\.framework$/i.test(name) ||
+      /microsoft edge framework\.framework$/i.test(name),
     );
   } catch {
     return false;

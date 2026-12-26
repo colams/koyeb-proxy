@@ -79,6 +79,18 @@ describe('sandbox 启动方案', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('识别 Microsoft Edge（bundleId 或 Microsoft Edge Framework）', () => {
+    expect(isChromiumKind('/no/such/app', 'com.microsoft.edgemac')).toBe(true);
+    expect(isChromiumKind('/no/such/app', 'com.microsoft.edgemac.Beta')).toBe(true);
+    const dir = mkdtempSync(path.join(tmpdir(), 'chromium-edge-'));
+    try {
+      mkdirSync(path.join(dir, 'Contents', 'Frameworks', 'Microsoft Edge Framework.framework'), { recursive: true });
+      expect(isChromiumKind(dir, 'com.example.unknown')).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('配置与进程匹配', () => {
