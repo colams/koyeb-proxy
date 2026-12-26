@@ -11,7 +11,8 @@
 | [desktop/README.md](desktop/README.md) | 桌面端运行方式、当前功能、手动验收 |
 | [docs/桌面端应用设计文档.md](docs/桌面端应用设计文档.md) | 桌面端决策、sandbox 强制分流、UI/设置、已实现与未做 |
 | [docs/本机代理实现文档.md](docs/本机代理实现文档.md) | Electron main 内置 local-proxy 的实际行为：路由、上游 CONNECT、字节泵、SOCKS5 |
-| [docs/relay-审计报告-2026-12-22.md](docs/relay-审计报告-2026-12-22.md) | relay 审计记录与未修缺陷 F1/F2 |
+| [docs/relay-审计报告-2026-12-22.md](docs/relay-审计报告-2026-12-22.md) | relay 审计记录与 F1/F2 修复验证 |
+| [docs/拆分前全方位审计报告-2026-12-26.md](docs/拆分前全方位审计报告-2026-12-26.md) | 拆分前功能/性能/安全/耦合度审计与整改清单 |
 
 ## 一句话架构
 
@@ -42,13 +43,13 @@ relay/                    Koyeb 端 NestJS 12 Web Service
   src/docs.ts             Swagger + Knife4j 文档
   src/config.ts           环境变量解析与 LIMITS
   Dockerfile              多阶段构建（build → runtime）
-  test/                   Vitest：5 个文件、42 项测试
+  test/                   Vitest：5 个文件、46 项测试
 desktop/                  macOS Electron PoC
   src/main.ts             Electron main、IPC、sandbox 启动、内置 local-proxy
   src/local-proxy/        HTTP CONNECT / SOCKS5 / 上游 CONNECT / relay 客户端
   src/launch-plan.ts      sandbox-exec 策略、Chromium 参数、代理环境变量
   src/renderer/           页面
-  test/                   Vitest：5 个文件、35 项测试
+  test/                   Vitest：6 个文件、43 项测试
 docs/                     使用文档、实现文档、审计报告与复现脚本
 ~~~
 
@@ -138,8 +139,8 @@ relay 环境变量（完整语义见 [relay/README.md](relay/README.md)）：
 
 ## 5. 验证状态
 
-- `relay/`: `npm test` → 5 个文件、42 项测试通过；`npm run typecheck` 通过。
-- `desktop/`: `npm test` → 5 个文件、35 项测试通过；`npm run typecheck` 通过。
+- `relay/`: `npm test` → 5 个文件、46 项测试通过；`npm run typecheck` 通过。
+- `desktop/`: `npm test` → 6 个文件、43 项测试通过；`npm run typecheck` 通过。
 - relay 覆盖：`/healthz`、`X-Relay-Colams` 门禁与文档豁免、可选 token 401、`/tunnel` 普通 HTTP 426、域名白名单与默认全放行、全部 DNS 结果私网检查、错误码/close code、超时、并发限制、32 KiB 分帧、心跳、Swagger/Knife4j e2e。
 - desktop 覆盖：sandbox 策略与启动参数、HTTP CONNECT/SOCKS5/直连、带 Basic 认证的上游 CONNECT、流量统计、未配置 relay 的 502、relay 拒绝升级时无未捕获 ws error、codebuddy.ai 上游旁路、只走代理不套沙箱。
 - 未验证：真实 Koyeb 端到端链路、QQ/微信/WorkBuddy 实机、30 分钟长连接、免费实例 1 小时 scale-to-zero 与唤醒。

@@ -67,10 +67,10 @@ npm start
 ~~~bash
 npm run build       # tsc + 复制 renderer
 npm run typecheck   # tsc --noEmit
-npm test            # Vitest：5 个文件、35 项
+npm test            # Vitest：6 个文件、43 项
 ~~~
 
-35 项覆盖：sandbox profile、Chromium 参数、代理环境变量、Chromium 检测、配置读写（0600 原子写入）、进程匹配、local-proxy 的 HTTP CONNECT / SOCKS5 / 直连 / 未配置 relay 的 502 / 带 Basic 认证的上游 CONNECT / 只设 wsUrl 即启用 relay 的设置读取 / `codebuddy.ai` 直连上游旁路（`isUpstreamDirectHost`）、流量统计（出站/入站/总量、按程序聚合归因、旧统计合并迁移、持久化、清零、lsof 反查），以及「relay 拒绝 WebSocket 升级时不产生未捕获 ws error」、token 保存/回读/清除的 store 持久化、`buildProxyOnlyLaunchSpec`（只走代理不套沙箱）、`normalizeConfig` 的 `sandbox` 默认值。「测试连接」按钮的端到端探测逻辑复用 `openRelayTunnel`，不新增测试文件。
+43 项覆盖：sandbox profile、Chromium 参数、代理环境变量、Chromium 检测、配置读写（0600 原子写入）、进程匹配、local-proxy 的 HTTP CONNECT / SOCKS5 / 直连 / 未配置 relay 的 502 / 带 Basic 认证的上游 CONNECT / 只设 wsUrl 即启用 relay 的设置读取 / `codebuddy.ai` 直连上游旁路（`isUpstreamDirectHost`）、流量统计（出站/入站/总量、按程序聚合归因、旧统计合并迁移、持久化、清零、lsof 反查），以及「relay 拒绝 WebSocket 升级时不产生未捕获 ws error」、token 保存/回读/清除的 store 持久化、`buildProxyOnlyLaunchSpec`（只走代理不套沙箱）、`normalizeConfig` 的 `sandbox` 默认值。「测试连接」按钮的端到端探测逻辑复用 `openRelayTunnel`，不新增测试文件。
 
 ## 打包与分发
 
@@ -107,7 +107,7 @@ cp -R "desktop/release/mac-arm64/PoC Tool.app" ~/Applications/
 
 ## 手动验收
 
-1. `npm start` 打开窗口，应看到「走代理的 App」和「添加本地 App」；状态条显示 `sandbox-exec ✓ 可用`、`本地代理 7890 / 7891 ✓ 监听中`。可用 `lsof -nP -iTCP:7890 -sTCP:LISTEN` 确认是 Electron 进程在监听。
+1. `npm start` 打开窗口，应看到「App 路由配置」列表与网络设置；状态条显示 `sandbox-exec ✓ 可用`、`本地代理 7890 / 7891 ✓ 监听中`。可用 `lsof -nP -iTCP:7890 -sTCP:LISTEN` 确认是 Electron 进程在监听。
 2. 在「App 路由配置」列表里给目标 App 打开「走本地代理」或「走 Koyeb 中继」开关；「套沙箱」默认不选中（只走代理不限制出网），需要限制出网时再勾上（需 sandbox-exec）。
 3. 点该行的「启动」；若已在运行会直接退出旧实例并重启。成功显示 PID，列表变为正在运行。
 4. 可看到命令含 `--no-sandbox --proxy-server=http://127.0.0.1:7890`。外部目标还需要配置 relay（见下）；否则得到 502 `RELAY_NOT_CONFIGURED`。
@@ -142,7 +142,7 @@ env -u ELECTRON_RUN_AS_NODE npm start
 - 上游：`KOYEB_UPSTREAM_PROXY` 优先，否则 `HTTPS_PROXY` / `https_proxy` / `HTTP_PROXY` / `http_proxy`。
 - 中继：`KOYEB_RELAY_WS_URL` / `RELAY_WS_URL` 非空即被视为已配置；`RELAY_TOKEN` 有默认值 `koyeb-proxy-relay`（已保存 > 环境变量 > 默认值），relay 侧设了其它 token 时才需要同步填。
 - 保存的 wsUrl/token 优先于环境变量；缺的字段回退环境变量。`RELAY_COLAMS` 只读环境变量，默认 `colams`，与 relay 侧必须一致。
-- `RELAY_CONNECTED_TIMEOUT_MS`（可选，1–120000ms，默认 15000）：等待 relay `connected` 帧的独立预算，与共享预算（上游 CONNECT + TLS + WS 握手）分开计算；relay 侧对目标 DNS+TCP 建连默认允许 10s，跨境场景调大可避免客户端先超时。
+- `RELAY_CONNECTED_TIMEOUT_MS`（可选，1–120000ms，默认 20000）：等待 relay `connected` 帧的独立预算，与共享预算（上游 CONNECT + TLS + WS 握手，默认 20s）分开计算；relay 侧对目标 DNS+TCP 建连默认允许 15s，跨境场景调大可避免客户端先超时。
 - 这些值只在 Electron main 内存里使用，不发给 renderer。
 
 ## 下一步

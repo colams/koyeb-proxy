@@ -124,11 +124,12 @@ qq.com,gtimg.com,gtimg.cn,qlogo.cn,weixin.qq.com,weixin.com,wechat.com,qpic.cn,t
 | `PORT_NOT_ALLOWED` | 端口不在 `RELAY_ALLOWED_PORTS` 内 | 1008 |
 | `DNS_FAILED` | DNS 失败、超时、无结果或结果过多（> 16 条） | 1008 |
 | `PRIVATE_ADDRESS` | DNS 的任一解析结果不是公网地址 | 1008 |
-| `CONNECT_TIMEOUT` | 目标 TCP 连接在 10s 总预算内未成功 | 1008 |
+| `CONNECT_TIMEOUT` | 目标 TCP 连接在 15s 总预算内未成功 | 1008 |
 | `CONNECT_FAILED` | 目标 TCP 连接失败（非超时） | 1008 |
 | `HANDSHAKE_TIMEOUT` | Upgrade 后 10s 内没有 `connect` 首帧 | 1008 |
 | `NOT_CONNECTED` | 收到 `connected` 之前发了数据帧 | 1002 |
 | `UNEXPECTED_TEXT` | `connected` 之后发了文本帧（只允许二进制帧） | 1002 |
+| `BACKPRESSURE` | client → 目标待写队列超过 1 MiB（与 Cloudflare Workers 版错误码一致） | 1013 |
 | `TARGET_ERROR` | 建连后目标侧 socket 出错 | 1011 |
 | `INTERNAL_ERROR` | 未预期的服务端错误 | 1011 |
 
@@ -156,10 +157,10 @@ qq.com,gtimg.com,gtimg.cn,qlogo.cn,weixin.qq.com,weixin.com,wechat.com,qpic.cn,t
 | 项目 | 值 |
 | --- | --- |
 | Upgrade → 首帧 `connect` 超时 | 10s |
-| `connect` → TCP 连接成功的总预算 | 10s（多 IP 共享；优先 IPv4） |
+| `connect` → TCP 连接成功的总预算 | 15s（多 IP 共享；优先 IPv4，首个地址 60% 预算） |
 | 最大 WebSocket 消息（maxPayload） | 32 KiB；relay 读取目标的块也按 32 KiB 切片下发 |
 | 下发 client 背压 | `ws.bufferedAmount >= 1 MiB` 时 pause 目标 socket；降至 <= 256 KiB 时 resume |
-| client → 目标背压 | `socket.write()` 返回 false 时 `ws.pause()`，等 `drain` 后 `ws.resume()` |
+| client → 目标背压 | `target.write()` 返回 false 时把后续帧排入待写队列，等 `drain` 冲刷；**不调用 `ws.pause()`**，确保 pong 与控制帧可读；队列超过 1 MiB 发 `BACKPRESSURE` 并以 1013 关闭 |
 | 心跳 | 每 25s 发 WS ping；一个周期内没 pong 就 terminate（客户端 ws 默认自动 pong） |
 | DNS 结果数上限 | 16 |
 | 最大并发 | `RELAY_MAX_CONNS`（默认 256） |
@@ -243,9 +244,9 @@ curl -sS "$BASE/api-json" | jq '.info, (.paths | keys)'   # 含 /healthz 与 /tu
 
 ## 已知问题（审计）
 
-审计发现两个 relay 运行时缺陷，当前代码尚未修复（详见 [docs/relay-审计报告-2026-12-22.md](../docs/relay-审计报告-2026-12-22.md)）：
+审计发现的两个 relay 运行时缺陷已于 2026-12-26 修复（详见 [docs/relay-审计报告-2026-12-22.md](../docs/relay-审计报告-2026-12-22.md)）：
 
-- **F1（高）**：有活动 WebSocket 时，`SIGTERM` / `app.close()` 会挂在 HTTP server close，必须等连接超时，不能按预期发 1001 并优雅退出。
-- **F2（中）**：持续 client→target 背压时，`ws.pause()` 连 pong 也读不进来，25–50s 后心跳会误杀本来健康的连接。
+- **F1（高，已修）**：`RelayService.beforeApplicationShutdown` 在 Nest `dispose()` 之前关闭全部隧道并发 1001，另有 2s close 握手兜底与 3s `closeAllConnections()` 强制定时器；实测 SIGTERM 后 7ms 退出且客户端收到 1001。
+- **F2（中，已修）**：client → 目标背压改为队列化写入 + `drain` 冲刷，不再调用 `ws.pause()`，pong 与控制帧可读；队列超 1 MiB 时以 `BACKPRESSURE` / 1013 关闭。
 
-复现脚本见 [docs/relay-audit-repro/README.md](../docs/relay-audit-repro/README.md)。
+复现与回归脚本见 [docs/relay-audit-repro/README.md](../docs/relay-audit-repro/README.md)。
